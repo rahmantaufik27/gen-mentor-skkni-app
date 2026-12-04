@@ -46,6 +46,7 @@ def _normalize_status(status: Optional[str]) -> str:
 ACTIVITY_MATERIAL_VIEW = "material_view"
 ACTIVITY_CHATBOT_PROMPT = "chatbot_prompt"
 ACTIVITY_LOGIN = "login"
+ACTIVITY_NOTE_SELFTEST = "note_selftest"
 
 # How many trailing days the "recent activity" chart covers.
 _ENGAGEMENT_WINDOW_DAYS = 30
@@ -229,13 +230,15 @@ class LearningPathStatsService:
     # events with no table of their own (login) go through record_activity.
 
     def _active_dates(self, user_id: str) -> List[date]:
-        """Every distinct calendar date the user did *anything* countable
-        (activity log entry, Practice session, or Test attempt), newest
-        first - the raw material for streaks and "last active"."""
+        """Every distinct calendar date the user studied (an activity log
+        entry other than signing in, a Practice session, or a Test attempt),
+        newest first - the raw material for streaks and "last active".
+        Signing in alone doesn't count (see services/engagement_service.py,
+        which also counts Notes, Reflection and Discussion)."""
         rows = execute_query(
             """
             SELECT DISTINCT d FROM (
-                SELECT occurred_at::date AS d FROM user_activity WHERE user_id = %s
+                SELECT occurred_at::date AS d FROM user_activity WHERE user_id = %s AND activity_type <> 'login'
                 UNION
                 SELECT completed_at::date AS d FROM practice_attempts
                     WHERE user_id = %s AND completed_at IS NOT NULL
@@ -259,7 +262,8 @@ class LearningPathStatsService:
             f"""
             SELECT d, COUNT(*) FROM (
                 SELECT occurred_at::date AS d FROM user_activity
-                    WHERE user_id = %s AND occurred_at >= NOW() - INTERVAL '{_ENGAGEMENT_WINDOW_DAYS} days'
+                    WHERE user_id = %s AND activity_type <> 'login'
+                      AND occurred_at >= NOW() - INTERVAL '{_ENGAGEMENT_WINDOW_DAYS} days'
                 UNION ALL
                 SELECT completed_at::date AS d FROM practice_attempts
                     WHERE user_id = %s AND completed_at >= NOW() - INTERVAL '{_ENGAGEMENT_WINDOW_DAYS} days'
@@ -362,19 +366,19 @@ class LearningPathStatsService:
                 "peer_mastered_percentile": None,
                 "peer_avg_mastered_units": 0,
                 "peer_unit_mastery_pct": {},
+                "peer_mastered_distribution": [],
             }
 
-        # Every peer's latest quiz_attempt, joined to the user_mastery_level
-        # rows that attempt produced - one round trip instead of one per peer.
+        # Every peer's units, each from the latest completed evaluation that
+        # tested it (a re-evaluation tests only the units still below target,
+        # so "the latest attempt" alone would drop the others) - one round trip.
         rows = execute_query(
             """
-            SELECT uml.user_id, uml.unit_code, uml.mastery_status
+            SELECT DISTINCT ON (uml.user_id, uml.unit_code) uml.user_id, uml.unit_code, uml.mastery_status
             FROM user_mastery_level uml
-            JOIN (
-                SELECT DISTINCT ON (user_id) user_id, id AS attempt_id
-                FROM quiz_attempts
-                ORDER BY user_id, completed_at DESC NULLS LAST, started_at DESC
-            ) latest ON uml.attempt_id = latest.attempt_id
+            JOIN quiz_attempts a ON a.id = uml.attempt_id
+            WHERE a.completed_at IS NOT NULL
+            ORDER BY uml.user_id, uml.unit_code, a.completed_at DESC
             """,
             fetch=True,
         ) or []
@@ -404,10 +408,20 @@ class LearningPathStatsService:
         counts = list(mastered_counts.values())
         my_count = mastered_counts.get(str(user_id), 0)
         percentile = round(sum(1 for c in counts if c <= my_count) * 100.0 / len(counts))
+        # how many learners mastered 0, 1, 2, ... units (counts only, no ids)
+        distribution = [0] * (max(len(self.mastery_service.targets), max(counts)) + 1)
+        for c in counts:
+            distribution[c] += 1
 
         return {
             "peer_total_learners": len(counts),
             "peer_mastered_percentile": percentile,
             "peer_avg_mastered_units": round(sum(counts) / len(counts), 1),
             "peer_unit_mastery_pct": peer_unit_mastery_pct,
+            "peer_mastered_distribution": distribution,
         }
+
+    def get_peer_benchmark(self, user_id: str) -> Dict:
+        """Public entry point for the anonymous peer comparison (used by the
+        Engagement page, services/engagement_service.py)."""
+        return self._peer_benchmark_stats(user_id)

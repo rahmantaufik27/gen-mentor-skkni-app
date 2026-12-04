@@ -43,6 +43,31 @@ from routes.notes_routes import init_notes_routes
 from routes.reflection_routes import init_reflection_routes
 from routes.free_notes_routes import init_free_notes_routes
 from routes.discussion_routes import init_discussion_routes
+from routes.notebook_routes import init_notebook_routes
+from routes.engagement_routes import init_engagement_routes
+from services.engagement_service import EngagementService
+from services.tutor_service import TutorService
+from services.notebook_service import NotebookService
+from services.neo4j_service import get_neo4j_service
+from services.learner_auth import init_learner_auth
+
+
+def _load_secret_key(base_dir: str) -> str:
+    """SECRET_KEY env var, else backend/secret.key (created once with a
+    random value; gitignored). Stable across restarts, so issued tokens
+    stay valid."""
+    env_key = os.environ.get("SECRET_KEY")
+    if env_key:
+        return env_key
+    path = os.path.join(base_dir, "secret.key")
+    if not os.path.exists(path):
+        import secrets
+        with open(path, "w", encoding="utf-8") as f:
+            f.write(secrets.token_hex(32))
+    with open(path, encoding="utf-8") as f:
+        return f.read().strip()
+
+
 # Table creation is disabled at startup: the users/quiz schema already exists
 # in the live database and is managed manually, not via these migration scripts.
 # from migrations.001_create_users_table import create_users_table
@@ -78,16 +103,29 @@ def create_app(config=None):
     app.config.update(
         JSON_SORT_KEYS=False,
         JSONIFY_PRETTYPRINT_REGULAR=True,
-        # Signs the session cookie (see AuthController) - MUST be overridden via
-        # the SECRET_KEY env var in production; the fallback here is dev-only.
-        SECRET_KEY=os.environ.get("SECRET_KEY", "dev-secret-key-change-in-production"),
+        # Signs the session cookie and the learner API tokens
+        # (services/learner_auth.py). Never a hard-coded value: anyone who
+        # knew it could forge a token for any user.
+        SECRET_KEY=_load_secret_key(base_dir),
         SESSION_COOKIE_SECURE=False,  # Set to True in production with HTTPS
         SESSION_COOKIE_HTTPONLY=True,
         SESSION_COOKIE_SAMESITE="Lax"
     )
 
-    # Enable CORS
-    CORS(app)
+    # CORS only matters for browser JavaScript; the Streamlit frontend calls
+    # the API server-side. Limit it to the frontend's origin(s).
+    CORS(app, origins=[o.strip() for o in os.environ.get("CORS_ORIGINS", "http://localhost:8501").split(",") if o.strip()])
+
+    # Every learner /api/* call needs the token issued at login.
+    init_learner_auth(app)
+
+    # Largest request accepted (profile photos are the only uploads). Bigger
+    # requests get a JSON 413 instead of being read into memory / saved.
+    app.config["MAX_CONTENT_LENGTH"] = 5 * 1024 * 1024
+
+    @app.errorhandler(413)
+    def _too_large(_e):
+        return jsonify({"success": False, "error": "That file is too large (5 MB at most)."}), 413
 
     # Initialize services
     question_loader = QuestionLoader(data_dir)
@@ -131,12 +169,17 @@ def create_app(config=None):
     init_materials_routes(app, materials_controller)
     init_admin_routes(app, quiz_service, practice_service)
     init_practice_routes(app, practice_controller)
-    init_chatbot_routes(app, chatbot_controller)
+    notebook_service = NotebookService(get_neo4j_service())
+    init_chatbot_routes(app, chatbot_controller, TutorService(notebook_service))
     init_learning_path_stats_routes(app, stats_controller)
     init_notes_routes(app, notes_controller)
     init_reflection_routes(app, reflection_controller)
     init_free_notes_routes(app, free_notes_controller)
     init_discussion_routes(app, discussion_controller)
+    # Cornell notebook (Learning Path -> Notes), see services/notebook_service.py
+    init_notebook_routes(app, notebook_service)
+    # Engagement page (streaks, weekly goal, badges, peers), see services/engagement_service.py
+    init_engagement_routes(app, EngagementService(stats_service))
 
     # Initialize authentication
     print("Initializing authentication system...")

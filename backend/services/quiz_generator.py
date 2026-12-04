@@ -80,9 +80,15 @@ class QuizGenerator:
             
             self.questions_by_unit_bloom[main_unit][bloom].append(question)
     
-    def generate_quiz(self) -> Tuple[List[Question], List[str]]:
+    def generate_quiz(self, units: List[str] = None, seen: Dict[str, int] = None) -> Tuple[List[Question], List[str]]:
         """
-        Generate a complete quiz with 36 questions from 6 units.
+        Generate a complete quiz with 36 questions from 6 units, or, for a
+        re-evaluation, 6 questions for each of the given (truncated) units.
+
+        seen: question id -> how exposed it already is for this learner (2 = in an
+        earlier evaluation, 1 = answered wrong in Practice). Each slot takes a
+        question from the least exposed group, so evaluations rarely repeat a
+        question whose wrong options the learner has already ruled out.
         
         Each unit gets exactly 6 questions (one per Bloom level when available).
         If a unit lacks a Bloom level, that question is skipped for that unit.
@@ -99,12 +105,17 @@ class QuizGenerator:
         # Use preferred units if they have enough coverage
         units_to_use = []
         for unit in self.PREFERRED_UNITS:
+            if units is not None and unit not in units:
+                continue
             if unit in self.questions_by_unit_bloom:
                 units_to_use.append(unit)
             if len(units_to_use) >= 6:
                 break
+        expected_units = 6 if units is None else len(units)
+        if units is not None and len(units_to_use) < expected_units:
+            raise ValueError(f"Not enough questions for the units to re-evaluate: {sorted(units)}")
         
-        if len(units_to_use) < 6:
+        if units is None and len(units_to_use) < 6:
             raise ValueError(
                 f"Insufficient units with questions. Found {len(units_to_use)}, need 6. "
                 "Dataset must have questions organized by unit codes."
@@ -119,8 +130,10 @@ class QuizGenerator:
                 available = self.questions_by_unit_bloom[unit_code][bloom_level]
                 
                 if available:
-                    # Randomly select one question from this unit/bloom combination
-                    selected_question = random.choice(available)
+                    # Randomly select one question from this unit/bloom combination,
+                    # among those the learner has been least exposed to
+                    least = min((seen or {}).get(str(q.id), 0) for q in available)
+                    selected_question = random.choice([q for q in available if (seen or {}).get(str(q.id), 0) == least])
                     unit_questions.append(selected_question)
             
             # Ensure we have exactly 6 questions per unit
@@ -147,9 +160,9 @@ class QuizGenerator:
             quiz_questions.extend(unit_questions)
             quiz_unit_codes.extend([unit_code] * len(unit_questions))
         
-        if len(quiz_questions) < 36:
+        if len(quiz_questions) < 6 * expected_units:
             raise ValueError(
-                f"Could not generate 36-question quiz. Generated {len(quiz_questions)} questions. "
+                f"Could not generate a {6 * expected_units}-question quiz. Generated {len(quiz_questions)} questions. "
                 "Check dataset has sufficient questions per unit."
             )
         

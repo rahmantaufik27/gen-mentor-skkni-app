@@ -10,13 +10,14 @@ snapshot_text copy so it stays understandable and a source_ref for opening the
 original.
 """
 
-import httpx
+from utils import api_http as httpx  # adds the learner API token
 import streamlit as st
 from config import backend_endpoint
 
 SOURCE_MATERIAL = "material"
 SOURCE_QUESTION = "question"
 SOURCE_CHAT = "chat"
+SOURCE_DISCUSSION = "discussion"  # an answer saved from Learning Path -> Discussion
 
 _TIMEOUT = 20
 

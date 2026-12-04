@@ -7,7 +7,7 @@ Thin httpx wrappers around the backend's /api/auth/profile*,
 {"success": bool, ...}-never-raises convention used by the other api utils.
 """
 
-import httpx
+from utils import api_http as httpx  # adds the learner API token
 import streamlit as st
 from config import backend_endpoint
 
@@ -93,7 +93,22 @@ def upload_profile_photo(file_bytes: bytes, filename: str, content_type: str) ->
         return {"success": False, "error": str(e)}
 
 
-def profile_photo_url(user_id: str) -> str:
+def delete_profile_photo() -> dict:
+    """Remove the current user's profile photo (the avatar falls back to initials)."""
+    try:
+        response = httpx.delete(f"{backend_endpoint}api/auth/profile-photo", timeout=_TIMEOUT)
+        try:
+            return response.json()
+        except Exception:
+            return {"success": False, "error": f"Status code: {response.status_code}"}
+    except Exception as e:
+        return {"success": False, "error": str(e)}
+
+
+def profile_photo_url(user_id: str, version=None) -> str:
     """Direct URL to a user's uploaded profile photo (fetched client-side
-    by st.image() in the browser - CORS is already wide open, see app.py)."""
-    return f"{backend_endpoint}api/auth/profile-photo/{user_id}"
+    by the browser - CORS is already wide open, see app.py). `version`
+    (set after an upload) makes the browser fetch the new photo instead of
+    its cached copy."""
+    url = f"{backend_endpoint}api/auth/profile-photo/{user_id}"
+    return f"{url}?v={version}" if version else url

@@ -62,17 +62,20 @@ def get_current_user() -> dict:
     return {}
 
 
+def clear_login_state():
+    """Forget the signed-in learner, including the backend API token."""
+    st.session_state.logged_in = False
+    for key in ("userId", "user_name", "user_email", "user_photo", "auth_token"):
+        st.session_state[key] = None
+
+
 def logout_user():
     """
     Logout the current user.
     Clears authentication state and triggers rerun.
     Main.py will redirect to login on next render.
     """
-    # Clear authentication state
-    st.session_state.logged_in = False
-    st.session_state.userId = None
-    st.session_state.user_name = None
-    st.session_state.user_email = None
+    clear_login_state()
 
     st.success("✅ Logged out successfully!")
     st.rerun()

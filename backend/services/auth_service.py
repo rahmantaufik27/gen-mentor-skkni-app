@@ -257,7 +257,7 @@ class AuthenticationService:
             cursor.execute(
                 """
                 SELECT id, full_name, email, created_at, profile_photo_path,
-                       onboarding_completed, target_role, target_level
+                       onboarding_completed, target_role, target_level, email_verified
                 FROM users WHERE id = %s
                 """,
                 (user_id,)
@@ -270,7 +270,7 @@ class AuthenticationService:
                 return None
 
             (user_id, full_name, email, created_at, profile_photo_path,
-             onboarding_completed, target_role, target_level) = result
+             onboarding_completed, target_role, target_level, email_verified) = result
             return {
                 "id": str(user_id),
                 "full_name": full_name,
@@ -280,6 +280,7 @@ class AuthenticationService:
                 "onboarding_completed": bool(onboarding_completed),
                 "target_role": target_role,
                 "target_level": target_level,
+                "email_verified": bool(email_verified),
             }
 
         except Error as e:

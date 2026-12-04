@@ -12,6 +12,7 @@ source_type is one of 'material' | 'question' | 'chat'.
 
 from flask import Blueprint, request, jsonify
 from controllers.notes_controller import NotesController
+from services.learner_auth import current_user_id
 
 notes_bp = Blueprint("notes", __name__, url_prefix="/api/notes")
 
@@ -21,7 +22,7 @@ def init_notes_routes(app, controller: NotesController):
 
     @notes_bp.route("", methods=["GET"])
     def list_notes():
-        user_id = request.args.get("user_id")
+        user_id = current_user_id()
         source_type = request.args.get("source_type")
         if not user_id:
             return jsonify({"success": False, "error": "User ID required"}), 400
@@ -30,7 +31,7 @@ def init_notes_routes(app, controller: NotesController):
 
     @notes_bp.route("/keys", methods=["GET"])
     def get_keys():
-        user_id = request.args.get("user_id")
+        user_id = current_user_id()
         source_type = request.args.get("source_type")
         if not user_id:
             return jsonify({"success": False, "error": "User ID required"}), 400
@@ -40,7 +41,7 @@ def init_notes_routes(app, controller: NotesController):
     @notes_bp.route("", methods=["POST"])
     def create_note():
         data = request.get_json() or {}
-        user_id = data.get("user_id")
+        user_id = current_user_id()
         source_type = data.get("source_type")
         source_id = data.get("source_id")
         snapshot_text = data.get("snapshot_text")
@@ -59,7 +60,7 @@ def init_notes_routes(app, controller: NotesController):
     @notes_bp.route("", methods=["DELETE"])
     def delete_note():
         data = request.get_json() or {}
-        user_id = data.get("user_id")
+        user_id = current_user_id()
         note_id = data.get("note_id")
         source_type = data.get("source_type")
         source_id = data.get("source_id")

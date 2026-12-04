@@ -51,6 +51,8 @@ from services.neo4j_service import get_neo4j_service
 from services.quiz_generator import QuizGenerator
 from services.mastery_inference import bloom_level_rank
 from services.mastery_service import MasteryService
+from services.practice_feedback_service import PracticeFeedbackService
+from psycopg2.extras import Json
 
 # Parses an option/answer string like "B. Progress Bar" into id="B", text="Progress Bar"
 _OPTION_RE = re.compile(r"^\s*([A-Za-z])[\.\)]\s*(.*)$")
@@ -313,14 +315,25 @@ class PracticeService:
             unit_mastery: Dict[str, Optional[str]] = {}
             try:
                 unit_mastery = self._save_practice_attempt(
-                    user_id, questions, answers, total_questions, correct_answers, total_score, max_possible_score
+                    user_id, questions, answers, total_questions, correct_answers, total_score, max_possible_score,
+                    session_id=session_id,
                 )
             except Exception as e:
                 print(f"Warning: Failed to save practice attempt summary for user {user_id}: {str(e)}")
 
+            # Wrong answers are stored so feedback can be written after the session is gone
+            # (services/practice_feedback_service.py); best effort like the summary above.
+            mistakes, goal = [], {}
+            try:
+                feedback = PracticeFeedbackService()
+                mistakes = feedback.record(user_id, session_id, questions, answers)
+                goal = feedback.goal(user_id, {q["unit_code"] for q in questions})
+            except Exception as e:
+                print(f"Warning: Failed to store practice mistakes for user {user_id}: {str(e)}")
+
             del self.sessions[session_id]
 
-            return {
+            result = {
                 "success": True,
                 "total_questions": total_questions,
                 "correct_answers": correct_answers,
@@ -328,7 +341,17 @@ class PracticeService:
                 "max_possible_score": max_possible_score,
                 "review": review,
                 "unit_mastery": unit_mastery,
+                "feedback_session": session_id,
+                "goal": goal,
             }
+            # kept with the attempt so the results page can be reopened from the history
+            # (mistakes and their feedback are read fresh from practice_mistakes then)
+            try:
+                execute_query("UPDATE practice_attempts SET result = %s WHERE session_id = %s AND user_id = %s",
+                              (Json(result), session_id, user_id))
+            except Exception as e:
+                print(f"Warning: Failed to keep the practice result for user {user_id}: {str(e)}")
+            return dict(result, mistakes=mistakes)
         except Exception as e:
             return {"success": False, "error": f"Failed to complete practice: {str(e)}"}
 
@@ -357,6 +380,7 @@ class PracticeService:
     def _save_practice_attempt(
         self, user_id: str, questions: List[Dict], answers: List[Dict],
         total_questions: int, correct_answers: int, total_score: int, max_possible_score: int,
+        session_id: Optional[str] = None,
     ) -> Dict[str, Optional[str]]:
         """
         Infer each covered unit's Knowledge Level via the SAME
@@ -398,10 +422,10 @@ class PracticeService:
         execute_query(
             """
             INSERT INTO practice_attempts
-            (id, user_id, total_questions, correct_answers, total_score, max_possible_score)
-            VALUES (%s, %s, %s, %s, %s, %s)
+            (id, user_id, total_questions, correct_answers, total_score, max_possible_score, session_id)
+            VALUES (%s, %s, %s, %s, %s, %s, %s)
             """,
-            (attempt_id, user_id, total_questions, correct_answers, total_score, max_possible_score),
+            (attempt_id, user_id, total_questions, correct_answers, total_score, max_possible_score, session_id),
         )
         for unit_code, level in unit_mastery.items():
             if level is None:

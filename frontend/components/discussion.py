@@ -1,380 +1,533 @@
 """
-Unit Discussion module (Learning Path -> Discussion) - the peer-to-peer Q&A
-forum: one thread per SKKNI unit, so learners working on the same unit can
-ask and help each other instead of learning in isolation. This is the
-"Collaborative/Peer-Based Personalization" feature - see
-backend/services/discussion_service.py for the CRUD this renders.
+Unit Discussion (Learning Path -> Discussion): a peer Q&A forum per SKKNI unit.
 
-A discussion is always anchored to a Unit, and can optionally be narrowed
-to one specific material within that unit (verified against Neo4j before
-this was added: every material/Concept has exactly one parent Unit via
-(Unit)-[:HAS_CONCEPT]->(Concept), so "per-material" is always presented as
-a child of "per-unit", never picked on its own - see _render_material_picker).
+Grouping: Unit -> Topic ("General", or one material of that unit, as in the
+knowledge graph) -> Thread (a Question or a Tip, with a one-line title) ->
+Answers (one can be marked "best answer" by the asker).
 
-Public entry point:
-  - render_discussion(): a unit selector (every configured unit, labeled
-    with its title and how many posts it has - so it works even before the
-    user's first Test) plus a material picker within that unit (General
-    Unit Discussion, or one specific material's thread), plus the selected
-    scope's thread: search + sort, a new-post box, then each top-level post
-    with a collapsed reply count, a reply box, a "mark best answer" action
-    for the post's own author, and a Delete action visible only on the
-    current user's own posts/replies.
+The page:
+  - Unit pills (with thread counts) and Topic chips (All topics / General /
+    each material) instead of two dropdowns.
+  - List view: filters All / Unanswered / Answered / Mine, search, thread
+    cards with a status block (green = has a best answer, amber = no reply yet).
+    Side: "Help a peer" (open questions), "Before you ask", your activity.
+  - Thread view: the question, answers with the best one first, Helpful,
+    Save to Notes (lands in the Notes Inbox), Mark as best answer (asker
+    only), Delete (own posts), and an answer box.
+  - "Ask a question" dialog: Question / Tip, unit + topic (pre-set to what
+    you are looking at), title, similar threads as you type, details.
 
-Reading Materials' "💬 Discuss" button (components/reading_materials.py)
-deep-links here by setting discussion_prefill_* in session_state before
-switching to this page - see the prefill handling in render_discussion().
+Reading Materials' "Discuss" button deep-links here (discussion_prefill_*).
+Backed by /api/discussions/* (utils/discussion_api.py). The page body is an
+st.fragment, so clicks don't rerun the whole learner hub.
 """
 
+import re
 from datetime import datetime
+from html import escape
 
 import streamlit as st
 
-from utils.quiz_api import get_unit_code_map
-from utils.materials_api import get_all_units, get_all_materials, material_source_id
+from components.notes import render_save_button
 from utils.discussion_api import (
-    list_discussion_posts, create_discussion_post, delete_discussion_post,
-    get_discussion_counts, get_material_discussion_counts, set_best_answer,
+    list_discussion_posts, create_discussion_post, delete_discussion_post, set_best_answer,
+    get_thread_counts, toggle_helpful,
 )
+from utils.learning_cycle import render_learning_cycle
+from utils.materials_api import get_all_materials, get_all_units, material_source_id
+from utils.notes_api import get_saved_source_ids, SOURCE_DISCUSSION
 from utils.profile_api import profile_photo_url
+from utils.reflection_api import get_reflection_questions
 
-# Basic Markdown (bold/italic/links) and fenced ```code``` blocks both
-# render fine through st.markdown - this is just to make that discoverable,
-# since nothing in the UI otherwise hints at it.
-_FORMATTING_HINT = "Tip: **bold**, _italic_, and ```code blocks``` are all supported."
+ALL, GENERAL = "__all__", "__general__"
+FILTERS = {"all": "All", "open": "Unanswered", "done": "Answered", "mine": "Mine"}
+HINT = "Tip: **bold**, _italic_ and ```code blocks``` all work."
 
-# Sentinel option value for "no specific material - the unit's general
-# discussion" in the material picker (never collides with a real material
-# id, which is always a url or "title|unit_code").
-_GENERAL_SCOPE = "__general__"
 
+# ============================================================================
+# helpers
+# ============================================================================
 
 def _relative_time(iso_date: str) -> str:
-    """'2 hours ago' style label for recent posts, falling back to a plain
-    date once a post is more than a week old (relative time stops being
-    useful/scannable past that point)."""
-    if not iso_date:
-        return "-"
     try:
         when = datetime.fromisoformat(iso_date)
-    except ValueError:
-        return iso_date
-
-    seconds = (datetime.now() - when).total_seconds()
-    if seconds < 0:
-        seconds = 0
+    except (TypeError, ValueError):
+        return ""
+    seconds = max(0, (datetime.now() - when).total_seconds())
     if seconds < 60:
         return "just now"
     minutes = int(seconds // 60)
     if minutes < 60:
-        return f"{minutes} minute{'s' if minutes != 1 else ''} ago"
-    hours = int(minutes // 60)
+        return f"{minutes} min ago"
+    hours = minutes // 60
     if hours < 24:
         return f"{hours} hour{'s' if hours != 1 else ''} ago"
-    days = int(hours // 24)
+    days = hours // 24
     if days < 7:
         return f"{days} day{'s' if days != 1 else ''} ago"
-    return when.strftime("%d-%m-%Y")
+    return when.strftime("%d %b %Y").lstrip("0")
 
 
-def _get_unit_options() -> dict:
-    """{unit_code: title} for every configured unit (static, not
-    user-specific) - so the picker works even for a learner who hasn't
-    taken a Test yet. Titles come from Neo4j's Unit nodes (see
-    MaterialsService.get_all_units); falls back to the bare code map (no
-    titles) if that's unavailable so the picker still works."""
-    result = get_all_units()
-    if result.get("success") and result.get("units"):
-        return {u["unit_code"]: u.get("title") for u in result["units"] if u.get("unit_code")}
+def _units() -> list:
+    """[{code, short, name}] - the same short English names as Notes /
+    Reflection; falls back to the graph's unit titles."""
+    cached = st.session_state.get("disc_units")
+    if cached:
+        return cached
+    cfg = get_reflection_questions()
+    units = [{"code": u["code"], "short": u["short"], "name": u["name"]} for u in cfg.get("units", [])] \
+        if cfg.get("success") else []
+    if not units:
+        result = get_all_units()
+        units = [{"code": u["unit_code"], "short": u["unit_code"].split(".")[2] if u["unit_code"].count(".") >= 2 else u["unit_code"],
+                  "name": u.get("title") or u["unit_code"]} for u in result.get("units", [])] if result.get("success") else []
+    st.session_state.disc_units = units
+    return units
 
-    code_map = get_unit_code_map()
-    codes = sorted(set(code_map.get("unit_codes", {}).values())) if code_map.get("success") else []
-    return {code: None for code in codes}
 
+def _materials(unit_code: str) -> list:
+    """[(material_id, title)] for one unit - the per-material topics."""
+    result = get_all_materials()
+    return [(material_source_id(m), m.get("title") or "Untitled")
+            for m in result.get("materials", []) if m.get("unit_code") == unit_code] if result.get("success") else []
+
+
+def _posts(unit_code: str) -> list:
+    cache = st.session_state.setdefault("disc_posts", {})
+    if unit_code not in cache:
+        result = list_discussion_posts(unit_code, all_topics=True)
+        cache[unit_code] = result.get("posts", []) if result.get("success") else []
+        if not result.get("success"):
+            st.session_state.disc_flash = ("error", result.get("error", "Could not load the discussion."))
+    return cache[unit_code]
+
+
+def _invalidate(unit_code: str = None):
+    if unit_code:
+        st.session_state.setdefault("disc_posts", {}).pop(unit_code, None)
+    else:
+        st.session_state.disc_posts = {}
+    st.session_state.disc_counts = None
+
+
+def _counts() -> dict:
+    if st.session_state.get("disc_counts") is None:
+        result = get_thread_counts()
+        st.session_state.disc_counts = result.get("counts", {}) if result.get("success") else {}
+    return st.session_state.disc_counts
+
+
+def _best(post) -> dict:
+    return next((r for r in post.get("replies", []) if r.get("is_best_answer")), None)
+
+
+def _is_answered(post) -> bool:
+    return post.get("kind") == "question" and _best(post) is not None
+
+
+def _is_open(post) -> bool:
+    return post.get("kind") == "question" and _best(post) is None
+
+
+def _topic_of(post) -> str:
+    return post.get("material_id") or GENERAL
+
+
+def _plain(text: str, limit: int = 220) -> str:
+    text = re.sub(r"```.*?```", " [code] ", text or "", flags=re.S)
+    text = re.sub(r"[*_`#>]+", "", text)
+    text = re.sub(r"\s+", " ", text).strip()
+    return text if len(text) <= limit else text[:limit].rstrip() + "…"
+
+
+def _avatar(post, size=24) -> str:
+    name = post.get("author_name") or "Learner"
+    if post.get("author_photo_path"):
+        return (f'<img class="gm-dc-av" src="{escape(profile_photo_url(post.get("user_id")))}" '
+                f'style="width:{size}px;height:{size}px" alt="">')
+    initials = "".join(p[0] for p in name.split()[:2]).upper() or "?"
+    return f'<span class="gm-dc-av" style="width:{size}px;height:{size}px">{escape(initials)}</span>'
+
+
+def _author(post, me) -> str:
+    name = post.get("author_name") or "Learner"
+    return f"You ({name})" if post.get("user_id") == me else name
+
+
+def _words(text: str) -> list:
+    return [w for w in re.split(r"[^a-z0-9]+", (text or "").lower()) if len(w) >= 4]
+
+
+# ============================================================================
+# ask dialog
+# ============================================================================
+
+@st.dialog("Ask a question", width="large")
+def _ask_dialog(units: list, start_unit: str, start_topic: str):
+    by_code = {u["code"]: u for u in units}
+    st.session_state.setdefault("dq_kind", "question")
+    st.session_state.setdefault("dq_unit", start_unit)
+    kind = st.segmented_control("Type", ["question", "tip"], key="dq_kind", label_visibility="collapsed",
+                                format_func=lambda k: "Question" if k == "question" else "Share a tip") or "question"
+
+    with st.container(key="gm_dc_where"):
+        st.markdown('<div class="gm-dc-lbl">Unit</div>', unsafe_allow_html=True)
+        unit = st.pills("Unit", list(by_code), key="dq_unit", selection_mode="single", label_visibility="collapsed",
+                        format_func=lambda c: f"{by_code[c]['short']} · {by_code[c]['name']}") or start_unit
+        topics = [(GENERAL, "General")] + _materials(unit)
+        names = dict(topics)
+        topic_key = f"dq_topic_{unit}"
+        st.session_state.setdefault(topic_key, start_topic if unit == start_unit and start_topic in names else GENERAL)
+        st.markdown('<div class="gm-dc-lbl">Topic in this unit</div>', unsafe_allow_html=True)
+        topic = st.pills("Topic", [t for t, _ in topics], key=topic_key, selection_mode="single",
+                         label_visibility="collapsed", format_func=lambda t: names.get(t, t)) or GENERAL
+        st.markdown(f'<div class="gm-dc-where">Will appear in: <b>{escape(by_code[unit]["short"])} '
+                    f'{escape(by_code[unit]["name"])} › {escape(names.get(topic, "General"))}</b></div>',
+                    unsafe_allow_html=True)
+
+    title = st.text_input("Your tip in one line" if kind == "tip" else "Your question in one line", key="dq_title",
+                          max_chars=160, placeholder="e.g. Kenapa form reload saat submit?")
+    words = _words(title)
+    if words:
+        similar = [p for p in _posts(unit) if any(w in (p.get("title") or "").lower() for w in words)][:3]
+        if similar:
+            with st.container(key="gm_dc_similar"):
+                st.markdown('<div class="gm-dc-sim-h">Already asked? These look similar:</div>', unsafe_allow_html=True)
+                for p in similar:
+                    status = "Answered" if _is_answered(p) else f"{len(p.get('replies', []))} replies"
+                    if st.button(f"{p.get('title')}  ·  {status}", key=f"dq_sim_{p['id']}"):
+                        st.session_state.disc_unit_next = unit
+                        st.session_state.disc_view, st.session_state.disc_open = "thread", p["id"]
+                        st.rerun()
+    body = st.text_area("Details", key="dq_body", height=140,
+                        placeholder="What did you try? Paste the code or the error if there is one.")
+    st.caption(HINT)
+    c1, c2 = st.columns([1, 1], gap="small")
+    with c1:
+        if st.button("Cancel", key="dq_cancel", use_container_width=True):
+            st.rerun()
+    with c2:
+        if st.button("Share tip" if kind == "tip" else "Post question", key="dq_post", type="primary",
+                     use_container_width=True):
+            if len(title.strip()) < 6:
+                st.error("Write your question in one line first (at least a few words).")
+                return
+            material_id = None if topic == GENERAL else topic
+            result = create_discussion_post(unit, body.strip() or title.strip(), None, material_id,
+                                            names.get(topic) if material_id else None, title.strip(), kind)
+            if not result.get("success"):
+                st.error(result.get("error", "Could not post it."))
+                return
+            for k in [k for k in st.session_state if isinstance(k, str) and k.startswith("dq_")]:
+                del st.session_state[k]
+            _invalidate(unit)
+            st.session_state.disc_unit_next = unit
+            st.session_state.disc_topic_next = ALL
+            st.session_state.disc_view, st.session_state.disc_open = "thread", result.get("post_id")
+            st.session_state.disc_flash = ("ok", "Posted. Everyone learning this unit can see it now.")
+            st.rerun()
+
+
+# ============================================================================
+# list view
+# ============================================================================
+
+def _thread_card(post, me, topic_names):
+    pid = post["id"]
+    n = len(post.get("replies", []))
+    answered, open_q = _is_answered(post), _is_open(post)
+    state = "done" if answered else ("open" if open_q and n == 0 else "plain")
+    best = _best(post)
+    with st.container(key=f"gm_dc_t_{pid}"):
+        left, right = st.columns([0.13, 1], gap="small")
+        with left:
+            tick = '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.8" aria-hidden="true"><path d="m5 12 4.5 4.5L19 7"/></svg>' if answered else ""
+            st.markdown(f'<div class="gm-dc-status {state}"><b>{n}</b><span>{"reply" if n == 1 else "replies"}</span>{tick}</div>',
+                        unsafe_allow_html=True)
+        with right:
+            if st.button(post.get("title") or "(untitled)", key=f"gm_dc_open_{pid}"):
+                st.session_state.disc_view, st.session_state.disc_open = "thread", pid
+                st.rerun(scope="fragment")
+            kind = "Tip" if post.get("kind") == "tip" else "Question"
+            best_txt = f'<span class="best">Best answer by {escape(best.get("author_name") or "")}</span>' if answered and best else ""
+            st.markdown(
+                f'<div class="gm-dc-ex" lang="id">{escape(_plain(post.get("body"), 200))}</div>'
+                f'<div class="gm-dc-meta"><span class="kind {kind.lower()}">{kind}</span>'
+                f'<span class="topic">{escape(topic_names.get(_topic_of(post), post.get("material_title") or "General"))}</span>'
+                f'<span class="who">{_avatar(post)}{escape(_author(post, me))} · {escape(_relative_time(post.get("created_at")))}</span>'
+                f'{best_txt}</div>', unsafe_allow_html=True)
+
+
+def _list_view(posts_in_topic, all_unit_posts, unit, me, topic_names, start_topic):
+    left, right = st.columns([2.3, 1], gap="medium")
+    tests = {"all": lambda p: True, "open": _is_open, "done": _is_answered, "mine": lambda p: p.get("user_id") == me}
+    with left:
+        st.session_state.setdefault("disc_filter", "all")
+        flt = st.segmented_control(
+            "Filter", list(FILTERS), key="disc_filter", label_visibility="collapsed",
+            format_func=lambda f: f"{FILTERS[f]} · {sum(1 for p in posts_in_topic if tests[f](p))}") or "all"
+        query = st.text_input("Search", key="disc_query", placeholder="Search this unit's threads",
+                              label_visibility="collapsed")
+        q = query.strip().lower()
+        shown = [p for p in posts_in_topic if tests[flt](p)
+                 and (not q or q in ((p.get("title") or "") + " " + (p.get("body") or "")).lower())]
+        shown = sorted(shown, key=lambda p: p.get("created_at") or "", reverse=True)
+        shown = sorted(shown, key=lambda p: not _is_open(p))  # open questions first, newest first within
+        if shown:
+            for post in shown:
+                _thread_card(post, me, topic_names)
+        else:
+            empty_unit = not all_unit_posts
+            st.markdown(f'<div class="gm-dc-empty"><div class="t">{"No threads in " + escape(unit["short"]) + " yet" if empty_unit else "Nothing matches"}</div>'
+                        f'<div class="s">{"Be the first to ask. Everyone learning this unit will see it and can answer." if empty_unit else "Try another filter, topic or search word."}</div></div>',
+                        unsafe_allow_html=True)
+    with right:
+        open_qs = [p for p in all_unit_posts if _is_open(p)]
+        with st.container(key="gm_dc_help"):
+            title = (f"{len(open_qs)} question{'s' if len(open_qs) != 1 else ''} in {unit['short']} still need an answer"
+                     if open_qs else f"Every question in {unit['short']} has an answer")
+            st.markdown(f'<div class="gm-dc-help-k">Help a peer</div><div class="gm-dc-help-t">{escape(title)}</div>'
+                        '<div class="gm-dc-help-s">Answering is a good way to check you understood the unit yourself.</div>',
+                        unsafe_allow_html=True)
+            for p in open_qs[:3]:
+                if st.button(p.get("title") or "(untitled)", key=f"gm_dc_help_{p['id']}", use_container_width=True):
+                    st.session_state.disc_view, st.session_state.disc_open = "thread", p["id"]
+                    st.rerun(scope="fragment")
+        st.markdown(
+            '<div class="gm-dc-card"><div class="k">Before you ask</div>'
+            '<div class="row"><span class="ic chat"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" '
+            'stroke="currentColor" stroke-width="2.2" aria-hidden="true"><path d="M4 5h16v11H9l-5 4z"/></svg></span>'
+            '<div><b>Ask the assistant</b><br>A quick explanation any time, '
+            'from the chat bubble at the bottom right.</div></div>'
+            '<div class="row"><span class="ic notes"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" '
+            'stroke="currentColor" stroke-width="2.2" aria-hidden="true"><path d="M5 4h11l3 3v13H5z"/><path d="M9 9h6M9 13h6"/></svg></span>'
+            '<div><b>Check your Notes</b><br>You may already have a cue '
+            'about it on this unit\'s sheet.</div></div></div>', unsafe_allow_html=True)
+        asked = sum(1 for p in all_unit_posts if p.get("user_id") == me)
+        replies = [r for p in all_unit_posts for r in p.get("replies", []) if r.get("user_id") == me]
+        bests = sum(1 for r in replies if r.get("is_best_answer"))
+        st.markdown(
+            f'<div class="gm-dc-card"><div class="k">Your activity in {escape(unit["short"])}</div><div class="stats">'
+            f'<div><b>{asked}</b><span>asked</span></div><div><b>{len(replies)}</b><span>answered</span></div>'
+            f'<div class="good"><b>{bests}</b><span>best answer{"s" if bests != 1 else ""}</span></div></div></div>',
+            unsafe_allow_html=True)
+
+
+# ============================================================================
+# thread view
+# ============================================================================
+
+def _reply_card(reply, thread, me, unit_code, saved_ids, topic_title):
+    rid = reply["id"]
+    best = reply.get("is_best_answer")
+    with st.container(key=f"gm_dc_r_{'best' if best else 'n'}_{rid}"):
+        if best:
+            st.markdown('<div class="gm-dc-best">✓ Best answer · chosen by the asker</div>', unsafe_allow_html=True)
+        st.markdown(reply.get("body") or "")
+        st.markdown(f'<div class="gm-dc-meta"><span class="who">{_avatar(reply)}<b>{escape(_author(reply, me))}</b> · '
+                    f'{escape(_relative_time(reply.get("created_at")))}</span></div>', unsafe_allow_html=True)
+        with st.container(key=f"gm_dc_btns_{rid}"):
+            mine = reply.get("user_id") == me
+            label = f":material/thumb_up: Helpful · {reply.get('helpful', 0)}"
+            if st.button(label, key=f"gm_dc_help{'on' if reply.get('helped_by_me') else 'off'}_{rid}",
+                         disabled=mine, help="You can't mark your own answer" if mine else "Mark as helpful"):
+                result = toggle_helpful(rid)
+                if result.get("success"):
+                    reply["helpful"], reply["helped_by_me"] = result["helpful"], result["helped_by_me"]
+                st.rerun(scope="fragment")
+            render_save_button(
+                SOURCE_DISCUSSION, rid, reply.get("body") or "", title=thread.get("title"),
+                source_ref={"unit_code": unit_code, "thread_id": thread["id"], "thread_title": thread.get("title"),
+                            "material_title": topic_title},
+                saved_ids=saved_ids, key=f"gm_dc_save_{rid}", use_container_width=False)
+            if thread.get("user_id") == me and not mine:
+                if st.button("Unmark best answer" if best else "Mark as best answer", key=f"gm_dc_mark_{rid}"):
+                    set_best_answer(rid, not best)
+                    _invalidate(unit_code)
+                    st.rerun(scope="fragment")
+            if mine and st.button(":material/delete:", key=f"gm_dc_del_{rid}", help="Delete your answer"):
+                delete_discussion_post(rid)
+                _invalidate(unit_code)
+                st.rerun(scope="fragment")
+
+
+def _thread_view(thread, all_unit_posts, unit, me, topic_names):
+    unit_code = unit["code"]
+    topic_title = topic_names.get(_topic_of(thread), thread.get("material_title") or "General")
+    left, right = st.columns([2.3, 1], gap="medium")
+    with left:
+        if st.button(f"← All threads in {unit['short']}", key="gm_dc_back"):
+            st.session_state.disc_view = "list"
+            st.rerun(scope="fragment")
+        kind = "Tip" if thread.get("kind") == "tip" else "Question"
+        status = "" if kind == "Tip" else (
+            '<span class="st done">Answered</span>' if _is_answered(thread) else '<span class="st open">Unanswered</span>')
+        with st.container(key="gm_dc_question"):
+            st.markdown(f'<div class="gm-dc-meta"><span class="kind {kind.lower()}">{kind}</span>'
+                        f'<span class="topic">{escape(topic_title)}</span>{status}</div>'
+                        f'<div class="gm-dc-qt" lang="id">{escape(thread.get("title") or "")}</div>', unsafe_allow_html=True)
+            if (thread.get("body") or "").strip() != (thread.get("title") or "").strip():
+                st.markdown(thread.get("body") or "")
+            st.markdown(f'<div class="gm-dc-meta foot"><span class="who">{_avatar(thread, 26)}<b>{escape(_author(thread, me))}</b> · '
+                        f'asked {escape(_relative_time(thread.get("created_at")))}</span></div>', unsafe_allow_html=True)
+            if thread.get("user_id") == me:
+                confirm = st.session_state.get("disc_confirm_del") == thread["id"]
+                with st.container(key=f"gm_dc_btns_q_{thread['id']}"):
+                    if not confirm:
+                        if st.button(":material/delete: Delete question", key="gm_dc_qdel"):
+                            st.session_state.disc_confirm_del = thread["id"]
+                            st.rerun(scope="fragment")
+                    else:
+                        st.markdown('<span class="gm-dc-confirm">Delete this question and all its answers?</span>',
+                                    unsafe_allow_html=True)
+                        if st.button("Delete", key="gm_dc_qdel_yes"):
+                            delete_discussion_post(thread["id"])
+                            _invalidate(unit_code)
+                            st.session_state.disc_view = "list"
+                            st.session_state.pop("disc_confirm_del", None)
+                            st.rerun(scope="fragment")
+                        if st.button("Cancel", key="gm_dc_qdel_no"):
+                            st.session_state.pop("disc_confirm_del", None)
+                            st.rerun(scope="fragment")
+
+        replies = sorted(thread.get("replies", []), key=lambda r: not r.get("is_best_answer"))
+        heading = (f"{len(replies)} answer{'s' if len(replies) != 1 else ''}" if replies
+                   else "No answers yet. Be the first to help.")
+        st.markdown(f'<div class="gm-dc-rh">{heading}</div>', unsafe_allow_html=True)
+        saved_ids = get_saved_source_ids(SOURCE_DISCUSSION)
+        for reply in replies:
+            _reply_card(reply, thread, me, unit_code, saved_ids, topic_title)
+
+        with st.container(key="gm_dc_answer"):
+            version = st.session_state.get(f"disc_ans_v_{thread['id']}", 0)
+            st.markdown('<div class="gm-dc-rh">Your answer</div>', unsafe_allow_html=True)
+            body = st.text_area("Your answer", key=f"disc_ans_{thread['id']}_{version}", height=120,
+                                label_visibility="collapsed",
+                                placeholder="Explain it the way you'd explain it to a classmate. A small code example helps.")
+            st.caption(HINT)
+            if st.button("Post answer", key="gm_dc_post_answer", type="primary"):
+                if not body.strip():
+                    st.error("Write your answer first.")
+                else:
+                    result = create_discussion_post(unit_code, body.strip(), thread["id"], thread.get("material_id"),
+                                                    thread.get("material_title"))
+                    if result.get("success"):
+                        st.session_state[f"disc_ans_v_{thread['id']}"] = version + 1
+                        _invalidate(unit_code)
+                        st.session_state.disc_flash = ("ok", "Answer posted. Thanks for helping!")
+                        st.rerun(scope="fragment")
+                    st.error(result.get("error", "Could not post your answer."))
+    with right:
+        related = [p for p in all_unit_posts if p["id"] != thread["id"]]
+        related.sort(key=lambda p: _topic_of(p) != _topic_of(thread))
+        with st.container(key="gm_dc_related"):
+            st.markdown('<div class="gm-dc-card-k">Related threads</div>', unsafe_allow_html=True)
+            if not related:
+                st.markdown('<div class="gm-dc-muted">No other threads in this unit yet.</div>', unsafe_allow_html=True)
+            for p in related[:4]:
+                n = len(p.get("replies", []))
+                if st.button(f"{p.get('title')}  ·  {n} repl{'y' if n == 1 else 'ies'}", key=f"gm_dc_rel_{p['id']}",
+                             use_container_width=True):
+                    st.session_state.disc_open = p["id"]
+                    st.rerun(scope="fragment")
+        st.markdown(f'<div class="gm-dc-tip"><b>Found what you needed?</b> Save an answer to Notes; it lands in your '
+                    f'Inbox, ready to become a cue on the {escape(unit["short"])} sheet.</div>', unsafe_allow_html=True)
+
+
+# ============================================================================
+# page
+# ============================================================================
 
 def render_discussion():
-    """Render the unit + material selectors and the selected scope's thread."""
-    unit_titles = _get_unit_options()
-    if not unit_titles:
+    # fresh data whenever the page itself is opened
+    st.session_state.disc_posts = {}
+    st.session_state.disc_counts = None
+    # one-shot deep link from Reading Materials' "Discuss" button
+    unit = st.session_state.pop("discussion_prefill_unit", None)
+    material = st.session_state.pop("discussion_prefill_material_id", None)
+    material_title = st.session_state.pop("discussion_prefill_material_title", None)
+    if unit:
+        st.session_state.disc_unit_next = unit
+        st.session_state.disc_topic_next = material or GENERAL
+        st.session_state.disc_topic_next_title = material_title
+        st.session_state.disc_view = "list"
+    _discussion_fragment()
+
+
+@st.fragment
+def _discussion_fragment():
+    units = _units()
+    if not units:
         st.error("Could not load the list of units. Please try again later.")
         return
+    by_code = {u["code"]: u for u in units}
+    me = str(st.session_state.get("userId"))
+    counts = _counts()
 
-    # One-shot deep-link prefill from Reading Materials' "Discuss" button -
-    # popped so it doesn't keep re-forcing the selection after the user
-    # picks something else. `nonce` forces the selectors to remount for a
-    # NEW deep-link even if their key already existed with a different
-    # value earlier this session (a Streamlit widget only honors `index=`
-    # on a key's first mount, not on later reruns).
-    prefill_unit = st.session_state.pop("discussion_prefill_unit", None)
-    prefill_material_id = st.session_state.pop("discussion_prefill_material_id", None)
-    prefill_material_title = st.session_state.pop("discussion_prefill_material_title", None)
-    nonce = st.session_state.get("discussion_prefill_nonce", 0)
+    # requested unit / topic (deep link, after posting) - applied before the widgets
+    jumped = False  # moved here on purpose (posted / opened a thread there): keep the view
+    if st.session_state.get("disc_unit_next") in by_code:
+        st.session_state.disc_unit_pick = st.session_state.pop("disc_unit_next")
+        jumped = True
+    if st.session_state.get("disc_unit_pick") not in by_code:
+        st.session_state.disc_unit_pick = st.session_state.get("disc_unit") if st.session_state.get("disc_unit") in by_code \
+            else max(units, key=lambda u: counts.get(u["code"], 0))["code"]
+    st.session_state.setdefault("disc_view", "list")
 
-    counts_result = get_discussion_counts()
-    counts = counts_result.get("counts", {}) if counts_result.get("success") else {}
+    st.markdown('<div class="gm-dc-page"></div>', unsafe_allow_html=True)
+    render_learning_cycle("discussion")
+    top_l, top_r = st.columns([3, 1], vertical_alignment="center")
+    with top_l:
+        st.markdown('<div class="gm-dc-intro">Ask about anything you\'re stuck on, and help others with what you '
+                    'already know. Explaining it to someone is one of the best ways to check you really understand it.</div>',
+                    unsafe_allow_html=True)
+    ask_clicked = top_r.button(":material/add: Ask a question", key="gm_dc_ask", type="primary", use_container_width=True)
 
-    def _unit_label(code: str) -> str:
-        title_part = f" — {unit_titles[code]}" if unit_titles.get(code) else ""
-        count = counts.get(code, 0)
-        post_word = "post" if count == 1 else "posts"
-        return f"{code}{title_part}  ·  {count} {post_word}"
+    flash = st.session_state.pop("disc_flash", None)
+    if flash:
+        (st.success if flash[0] == "ok" else st.error)(flash[1])
 
-    unit_codes = sorted(unit_titles.keys())
-    unit_index = unit_codes.index(prefill_unit) if prefill_unit in unit_codes else 0
-    unit_code = st.selectbox(
-        "Unit", unit_codes, index=unit_index, key=f"discussion_unit_select_{nonce}", format_func=_unit_label,
-    )
+    with st.container(key="gm_dc_units"):
+        st.pills("Unit", list(by_code), key="disc_unit_pick", selection_mode="single", label_visibility="collapsed",
+                 format_func=lambda c: f"{by_code[c]['short']} · {by_code[c]['name']} · {counts.get(c, 0)}")
+    code = st.session_state.get("disc_unit_pick") or st.session_state.get("disc_unit") or units[0]["code"]
+    if code != st.session_state.get("disc_unit") and not jumped:
+        st.session_state.disc_view = "list"  # the learner picked another unit: show its thread list
+    st.session_state.disc_unit = code
+    unit = by_code[code]
 
-    material_id, material_title = _render_material_picker(
-        unit_code, nonce,
-        prefill_material_id if unit_code == prefill_unit else None,
-        prefill_material_title,
-    )
+    all_unit_posts = _posts(code)
+    materials = _materials(code)
+    topic_names = {GENERAL: "General", **dict(materials)}
+    topic_key = f"disc_topic_pick_{code}"
+    if st.session_state.get("disc_topic_next"):
+        wanted = st.session_state.pop("disc_topic_next")
+        wanted_title = st.session_state.pop("disc_topic_next_title", None)
+        ids = {GENERAL, ALL} | {m for m, _ in materials}
+        if wanted not in ids:  # the link's material id differs: match the material by its title
+            wanted = next((m for m, t in materials if wanted_title and t == wanted_title), GENERAL)
+        st.session_state[topic_key] = wanted
+    st.session_state.setdefault(topic_key, ALL)
+    topic_counts = {}
+    for p in all_unit_posts:
+        topic_counts[_topic_of(p)] = topic_counts.get(_topic_of(p), 0) + 1
+    options = [ALL, GENERAL] + [m for m, _ in materials]
+    labels = {ALL: "All topics", **topic_names}
+    with st.container(key="gm_dc_topics"):
+        topic = st.pills("Topic", options, key=topic_key, selection_mode="single", label_visibility="collapsed",
+                         format_func=lambda t: labels.get(t, t) + (
+                             f" · {len(all_unit_posts) if t == ALL else topic_counts.get(t, 0)}"
+                             if (len(all_unit_posts) if t == ALL else topic_counts.get(t, 0)) else "")) or ALL
+    posts_in_topic = all_unit_posts if topic == ALL else [p for p in all_unit_posts if _topic_of(p) == topic]
 
-    st.markdown("")
-    _render_new_post_box(unit_code, material_id, material_title)
+    if ask_clicked:
+        for k in [k for k in st.session_state if isinstance(k, str) and k.startswith("dq_")]:
+            del st.session_state[k]
+        _ask_dialog(units, code, GENERAL if topic == ALL else topic)
 
-    result = list_discussion_posts(unit_code, material_id)
-    if not result.get("success"):
-        st.error(f"Failed to load discussion: {result.get('error', 'Unknown error')}")
-        return
-
-    posts = result.get("posts", [])
-    if not posts:
-        st.info("No posts yet here - be the first to ask a question or share something.")
-        return
-
-    st.markdown("")
-    scope_key = f"{unit_code}_{material_id or 'general'}"
-    posts = _apply_search_and_sort(posts, scope_key)
-    if not posts:
-        st.info("No posts match your search.")
-        return
-
-    for post in posts:
-        _render_post(post, unit_code, material_id, material_title)
-
-
-def _render_material_picker(unit_code: str, nonce: int, prefill_material_id: str, prefill_material_title: str):
-    """
-    General unit discussion, or one material's thread within it. A
-    material is always presented nested under its unit (never picked on
-    its own) - matches the graph's own (Unit)-[:HAS_CONCEPT]->(Concept)
-    hierarchy, verified before this was built.
-
-    Returns (material_id, material_title) - (None, None) for the general
-    unit discussion, or (None, None) if the unit simply has no materials
-    to scope to yet.
-    """
-    materials_result = get_all_materials()
-    materials = (
-        [m for m in materials_result.get("materials", []) if m.get("unit_code") == unit_code]
-        if materials_result.get("success") else []
-    )
-    if not materials:
-        return None, None
-
-    counts_result = get_material_discussion_counts(unit_code)
-    counts = counts_result.get("counts", {}) if counts_result.get("success") else {}
-
-    options = [_GENERAL_SCOPE] + [material_source_id(m) for m in materials]
-    titles_by_id = {material_source_id(m): m.get("title", "Untitled") for m in materials}
-
-    def _label(option: str) -> str:
-        if option == _GENERAL_SCOPE:
-            return "💬 General Unit Discussion"
-        count = counts.get(option, 0)
-        return f"📄 {titles_by_id.get(option, 'Untitled')} · {count} post{'s' if count != 1 else ''}"
-
-    default_index = options.index(prefill_material_id) if prefill_material_id in options else 0
-    selected = st.selectbox(
-        "Discussion scope", options, index=default_index,
-        key=f"discussion_material_select_{unit_code}_{nonce}", format_func=_label,
-    )
-
-    if selected == _GENERAL_SCOPE:
-        return None, None
-    return selected, titles_by_id.get(selected, prefill_material_title)
-
-
-def _apply_search_and_sort(posts: list, scope_key: str) -> list:
-    """Search box (matches a post's own body OR any of its replies') +
-    Newest/Oldest sort - both client-side, fine at this app's post volume."""
-    search_col, sort_col = st.columns([3, 1])
-    with search_col:
-        query = st.text_input(
-            "Search", key=f"discussion_search_{scope_key}",
-            placeholder="🔍 Search this discussion…", label_visibility="collapsed",
-        )
-    with sort_col:
-        newest_first = st.selectbox(
-            "Sort", ["Newest first", "Oldest first"], key=f"discussion_sort_{scope_key}",
-            label_visibility="collapsed",
-        ) == "Newest first"
-
-    if query.strip():
-        needle = query.strip().lower()
-
-        def _matches(post):
-            if needle in (post.get("body") or "").lower():
-                return True
-            return any(needle in (r.get("body") or "").lower() for r in post.get("replies", []))
-
-        posts = [p for p in posts if _matches(p)]
-
-    return list(reversed(posts)) if newest_first else posts
-
-
-def _render_new_post_box(unit_code: str, material_id: str, material_title: str):
-    """Blank post box, reset (via a version-bumped widget key, same trick
-    as components/free_notes.py) after each successful post so it doesn't
-    keep showing what was just submitted."""
-    scope_key = f"{unit_code}_{material_id or 'general'}"
-    version_key = f"discussion_new_version_{scope_key}"
-    version = st.session_state.get(version_key, 0)
-
-    with st.container(border=True):
-        if material_id:
-            st.markdown(f"##### Ask or share something about *{material_title}*")
-        else:
-            st.markdown("##### Ask or share something")
-        body = st.text_area(
-            "Your post", key=f"discussion_new_{scope_key}_{version}",
-            placeholder="Ask a question, or share something that helped you...",
-            label_visibility="collapsed",
-        )
-        st.caption(_FORMATTING_HINT)
-        if st.button("Post", key=f"discussion_post_btn_{scope_key}_{version}", type="primary"):
-            if not (body or "").strip():
-                st.toast("Write something before posting", icon="⚠️")
-            else:
-                result = create_discussion_post(unit_code, body, material_id=material_id, material_title=material_title)
-                if result.get("success"):
-                    st.session_state[version_key] = version + 1
-                    st.toast("Posted")
-                    st.rerun()
-                else:
-                    st.toast(f"Could not post: {result.get('error', 'error')}", icon="⚠️")
-
-
-def _render_author_line(post: dict):
-    """Avatar (the author's uploaded photo if they have one, else initials
-    - reusing the app-wide .gm-avatar look) + name + a relative timestamp,
-    all on one line."""
-    author = post.get("author_name") or "Learner"
-    initials = "".join(p[0] for p in author.split()[:2]).upper() or "?"
-    if post.get("author_photo_path"):
-        avatar_html = (
-            f"<img class='gm-avatar gm-avatar-img' style='width:28px; height:28px;' "
-            f"src='{profile_photo_url(post.get('user_id'))}'>"
-        )
+    thread = next((p for p in all_unit_posts if p["id"] == st.session_state.get("disc_open")), None)
+    if st.session_state.disc_view == "thread" and thread:
+        _thread_view(thread, all_unit_posts, unit, me, topic_names)
     else:
-        avatar_html = f"<div class='gm-avatar' style='width:28px; height:28px; font-size:11px;'>{initials}</div>"
-    st.markdown(
-        f"""
-        <div style="display:flex; align-items:center; gap:8px; margin-bottom:4px;">
-            {avatar_html}
-            <div>
-                <div style="font-weight:600; font-size:13.5px; line-height:1.2;">{author}</div>
-                <div style="color:var(--text-muted); font-size:11.5px;">{_relative_time(post.get('created_at'))}</div>
-            </div>
-        </div>
-        """,
-        unsafe_allow_html=True,
-    )
-
-
-def _render_reply(reply: dict, post_id: str, my_user_id: str, is_post_owner: bool):
-    """One reply: author line, body, best-answer badge/marking, Delete."""
-    card_kind = "best" if reply.get("is_best_answer") else "normal"
-    with st.container(border=True, key=f"discussion_reply_card_{card_kind}_{reply['id']}"):
-        if reply.get("is_best_answer"):
-            st.markdown("<span class='gm-badge gm-badge-success'>✓ Best Answer</span>", unsafe_allow_html=True)
-        _render_author_line(reply)
-        st.markdown(reply.get("body", ""))
-
-        action_cols = st.columns(3)
-        col_idx = 0
-        if is_post_owner:
-            with action_cols[col_idx]:
-                if reply.get("is_best_answer"):
-                    if st.button("Unmark best answer", key=f"discussion_unbest_{reply['id']}"):
-                        _set_best_and_refresh(reply["id"], False)
-                else:
-                    if st.button("Mark as best answer", key=f"discussion_best_{reply['id']}"):
-                        _set_best_and_refresh(reply["id"], True)
-            col_idx += 1
-        if str(reply.get("user_id")) == my_user_id:
-            with action_cols[col_idx]:
-                if st.button("Delete", key=f"discussion_delete_{reply['id']}"):
-                    _delete_and_refresh(reply["id"])
-
-
-def _render_post(post: dict, unit_code: str, material_id: str, material_title: str):
-    """One top-level post: author/timestamp, body, a collapsed replies
-    section (count in the label, existing replies + a reply box inside),
-    and a Delete action for the post's own author."""
-    my_user_id = str(st.session_state.get("userId") or "")
-    post_id = post["id"]
-    is_post_owner = str(post.get("user_id")) == my_user_id
-    replies = post.get("replies", [])
-    has_best_answer = any(r.get("is_best_answer") for r in replies)
-
-    with st.container(border=True):
-        header_col, delete_col = st.columns([5, 1])
-        with header_col:
-            _render_author_line(post)
-        with delete_col:
-            if is_post_owner:
-                if st.button("Delete", key=f"discussion_delete_{post_id}", use_container_width=True):
-                    _delete_and_refresh(post_id)
-
-        st.markdown(post.get("body", ""))
-        if has_best_answer:
-            st.caption("✓ This post has a marked best answer")
-
-        reply_label = "💬 Reply" if not replies else f"💬 {len(replies)} repl{'y' if len(replies) == 1 else 'ies'}"
-        with st.expander(reply_label, expanded=False):
-            for reply in replies:
-                _render_reply(reply, post_id, my_user_id, is_post_owner)
-
-            st.markdown("")
-            reply_version_key = f"discussion_reply_version_{post_id}"
-            reply_version = st.session_state.get(reply_version_key, 0)
-            reply_body = st.text_area(
-                "Your reply", key=f"discussion_reply_{post_id}_{reply_version}",
-                label_visibility="collapsed", placeholder="Write a reply…",
-            )
-            st.caption(_FORMATTING_HINT)
-            if st.button("Send reply", key=f"discussion_reply_btn_{post_id}_{reply_version}"):
-                if not (reply_body or "").strip():
-                    st.toast("Write something before replying", icon="⚠️")
-                else:
-                    result = create_discussion_post(
-                        unit_code, reply_body, parent_post_id=post_id,
-                        material_id=material_id, material_title=material_title,
-                    )
-                    if result.get("success"):
-                        st.session_state[reply_version_key] = reply_version + 1
-                        st.toast("Reply posted")
-                        st.rerun()
-                    else:
-                        st.toast(f"Could not reply: {result.get('error', 'error')}", icon="⚠️")
-
-
-def _set_best_and_refresh(reply_id: str, is_best: bool):
-    result = set_best_answer(reply_id, is_best)
-    if result.get("success"):
-        st.toast("Marked as best answer" if is_best else "Unmarked")
-        st.rerun()
-    else:
-        st.toast(f"Could not update: {result.get('error', 'error')}", icon="⚠️")
-
-
-def _delete_and_refresh(post_id: str):
-    result = delete_discussion_post(post_id)
-    if result.get("success"):
-        st.toast("Deleted")
-        st.rerun()
-    else:
-        st.toast(f"Could not delete: {result.get('error', 'error')}", icon="⚠️")
+        st.session_state.disc_view = "list"
+        _list_view(posts_in_topic, all_unit_posts, unit, me, topic_names, topic)

@@ -10,6 +10,7 @@ Route Protection:
 import streamlit as st
 from utils.auth_guard import require_authentication
 from utils.practice_api import get_practice_analytics, get_learning_path_stats, record_activity, record_material_view, record_chatbot_attempt
+from utils.gating import get_learning_gating
 
 # ============================================================================
 # ROUTE PROTECTION - Require Authentication
@@ -23,11 +24,12 @@ def render_learning_path_page():
     with st.container(border=True):
         st.markdown("#### 📚 Learning Materials & Resources")
         st.markdown("""
-            This section tracking your progress learning and provides curated learning materials to help close the gaps
-            identified by your test results:
-            - Reading materials organized by unit
-            - Learning with Chatbot Assistance
-            - Practices with Generative Questions
+            This section tracks your learning progress and gives you what you need to close the gaps
+            your test results found, one step of the learning cycle at a time:
+            - Reading Materials, organized by unit
+            - Practice with generated questions
+            - Notes, Reflection Learning and Discussion
+            - The learning assistant, in the chat bubble at the bottom right
         """)
 
     analytics = get_practice_analytics()
@@ -62,7 +64,7 @@ def render_learning_path_page():
         with col2:
             st.metric(
                 label="Average Practice Score Percentage",
-                value=f"{average_practice_score}%",
+                value=f"{average_practice_score}%" if average_practice_score is not None else "–",
                 help="Your average score on practice exercises"
             )
 
@@ -73,13 +75,17 @@ def render_learning_path_page():
                 help="Number of practice sessions you have completed"
             )
         
-        st.info("Complete a Test first to get personalized learning recommendations.")
+        if get_learning_gating().get("pre_test_completed"):
+            st.info("Reading Materials and Practice follow your Test results: they cover the units that are still "
+                    "below target, and drop a unit once it reaches its target.")
+        else:
+            st.info("Complete a Test first to get personalized learning recommendations.")
 
     with st.container(border=True):
         st.markdown("###### Get Started")
         st.info(
-            "Choose a learning method from the sidebar: **Reading Materials**, "
-            "**Learning with Chatbot Assistance**, or **Practice with Generative Questions**."
+            "Choose a step from the sidebar: **Reading Materials**, **Practice**, **Notes**, "
+            "**Reflection Learning** or **Discussion**. The assistant is in the chat bubble at the bottom right."
         )
 
 # Render the page

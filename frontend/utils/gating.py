@@ -7,15 +7,18 @@ Driven entirely by the existing mastery summary
 sidebar (to disable nav buttons) and each page itself (as a guard, in case
 a page is reached some other way).
 
-Rule: the Test is a TWO-stage progression, each stage taken exactly ONCE:
+Rule: evaluations loop until every unit reaches its target:
 - No Pre-Test yet -> Pre-Test enabled (the one-time Placement Test),
   Practice disabled.
 - Pre-Test done -> Practice enabled. The Test stays disabled UNTIL the
   learner clears every Practice recommendation (all units reach their
   target Knowledge Level - i.e. no effective_remedial_units left), at
-  which point the Post-Test unlocks.
-- Post-Test done -> Test permanently disabled; Practice stays enabled as
-  the ongoing mechanism.
+  which point the Post-Test (all units) unlocks.
+- Post-Test done with units still below target -> those units go back to
+  Practice; once Practice brings them to target, Re-evaluation N (only
+  those units) unlocks. Rounds are unlimited.
+- No unit below target after an evaluation -> training complete; the Test
+  stays disabled and Practice stays open.
 
 The next stage and its availability are computed server-side in the mastery
 summary (next_test_stage / post_test_available - see
@@ -41,10 +44,11 @@ def get_learning_gating() -> dict:
         - has_attempts (bool), current_status ("PASS"/"FAIL")
         - is_placement_test (bool): True before the Pre-Test - also used
           for "Placement Test" vs generic labeling.
-        - test_stage ("pre"/"post"/None): the stage that would start now,
-          or None if no Test is currently available.
-        - pre_test_completed / post_test_completed / post_test_available
-          (bool): the raw progression flags, for stage-aware messaging.
+        - test_stage ("pre"/"post"/"reeval"/None): the stage that would
+          start now, or None if no Test is currently available.
+        - pre_test_completed / post_test_completed / post_test_available /
+          reeval_available / training_complete (bool), next_eval_round
+          (1 = Post-Test, 2+ = re-evaluation): the raw progression flags.
     """
     summary = get_mastery_summary()
     has_attempts = bool(summary.get("has_attempts"))
@@ -73,6 +77,9 @@ def get_learning_gating() -> dict:
         "pre_test_completed": pre_test_completed,
         "post_test_completed": post_test_completed,
         "post_test_available": post_test_available,
+        "reeval_available": bool(summary.get("reeval_available", False)),
+        "training_complete": bool(summary.get("training_complete", False)),
+        "next_eval_round": summary.get("next_eval_round"),
     }
 
 def get_content_unlock_state() -> dict:

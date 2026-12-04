@@ -74,6 +74,22 @@ def _select_references(examples: List[str]) -> List[str]:
 # clustering needed) already groups related material reasonably well.
 _REFERENCE_GROUP_SIZE = 8
 
+# Version of the subtopic planner whose output the shared cache holds
+# (generated_subtopic_lists / generated_subtopic_materials.plan_version,
+# migrations/027_subtopic_plan_version.py). Version 1 planned every title of
+# a unit in ONE call over all of its reference groups; that prompt is
+# 2.7k-6.6k tokens, longer than the 4,096-token context of the local model
+# for 4 of the 6 units, so the start was cut off and most titles ended up
+# describing some other group (10 of 44 matched their own group). The
+# material is written for its title, so it drifted away from its own
+# references too. Version 2 plans each title from its own group alone.
+# Rows of an older version are ignored on read and replaced on write.
+_PLAN_VERSION = 2
+
+# Cap on one group's reference text in a title-planning prompt (~2.5k
+# tokens of Indonesian), so prompt + title always fit the context window.
+_PLAN_CHAR_BUDGET = 9_000
+
 
 def _extract_material_body(content: str) -> str:
     """Strip the "TOPIC: ...\\n---\\nMATERIAL:" scaffolding the prompt asks
@@ -101,33 +117,19 @@ def _extract_material_body(content: str) -> str:
     return body
 
 
-def _parse_numbered_list(content: str, expected: int) -> List[str]:
-    """Parse a "1. foo\\n2. bar\\n..." numbered list response into a plain
-    list of title strings. Tolerant of minor formatting drift: a stray
-    blank line is skipped, "1)" works the same as "1.", and a line with no
-    leading number is treated as a continuation of the previous title
-    (small models sometimes wrap a long title onto two lines) rather than
-    dropped. Always returns exactly `expected` items - padded with a
-    generic fallback title if the model returned fewer, truncated if it
-    returned more - so a caller never has to handle a list/subtopic-group
-    length mismatch."""
-    import re
-
-    titles: List[str] = []
+def _parse_single_title(content: str) -> str:
+    """The first non-empty line of a one-title answer, without the numbering,
+    label, quotes or bold markers a small model sometimes adds around it."""
     for raw_line in content.splitlines():
         line = raw_line.strip()
         if not line:
             continue
-        pattern = r"^\d+[.)]\s*(.+)$"
-        match = re.match(pattern, line)
-        if match:
-            titles.append(match.group(1).strip())
-        elif titles:
-            titles[-1] = f"{titles[-1]} {line}".strip()
-
-    while len(titles) < expected:
-        titles.append(f"Subtopik {len(titles) + 1}")
-    return titles[:expected]
+        line = re.sub(r"^\d+[.)]\s*", "", line)
+        line = re.sub(r"^(judul( subtopik)?|title)\s*:\s*", "", line, flags=re.IGNORECASE)
+        line = line.strip().strip("*").strip().strip("\"'“”").strip().rstrip(".").strip()
+        if line:
+            return line[:120]
+    return ""
 
 
 def _group_references(references: List[str]) -> List[List[str]]:
@@ -192,8 +194,8 @@ class MaterialsService:
 
     def _get_cached_subtopics(self, unit_code: str) -> Optional[List[Dict]]:
         rows = execute_query(
-            "SELECT subtopics FROM generated_subtopic_lists WHERE unit_code = %s",
-            (unit_code,),
+            "SELECT subtopics FROM generated_subtopic_lists WHERE unit_code = %s AND plan_version = %s",
+            (unit_code, _PLAN_VERSION),
             fetch=True,
         )
         if not rows:
@@ -202,13 +204,18 @@ class MaterialsService:
         return subtopics if isinstance(subtopics, list) else json.loads(subtopics)
 
     def _cache_subtopics(self, unit_code: str, subtopics: List[Dict], provider: str) -> None:
+        # A row left by an older planner is replaced; a current one is kept
+        # (two learners racing on the same unit keep the first answer).
         execute_query(
             """
-            INSERT INTO generated_subtopic_lists (id, unit_code, subtopics, provider)
-            VALUES (%s, %s, %s, %s)
-            ON CONFLICT (unit_code) DO NOTHING
+            INSERT INTO generated_subtopic_lists (id, unit_code, subtopics, provider, plan_version)
+            VALUES (%s, %s, %s, %s, %s)
+            ON CONFLICT (unit_code) DO UPDATE SET
+                subtopics = EXCLUDED.subtopics, provider = EXCLUDED.provider,
+                plan_version = EXCLUDED.plan_version, created_at = NOW()
+            WHERE generated_subtopic_lists.plan_version < EXCLUDED.plan_version
             """,
-            (str(uuid.uuid4()), unit_code, json.dumps(subtopics), provider),
+            (str(uuid.uuid4()), unit_code, json.dumps(subtopics), provider, _PLAN_VERSION),
         )
 
     def _get_cached_subtopic_material(self, unit_code: str, subtopic_index: int) -> Optional[Dict]:
@@ -216,9 +223,9 @@ class MaterialsService:
             """
             SELECT subtopic_title, material, provider
             FROM generated_subtopic_materials
-            WHERE unit_code = %s AND subtopic_index = %s
+            WHERE unit_code = %s AND subtopic_index = %s AND plan_version = %s
             """,
-            (unit_code, subtopic_index),
+            (unit_code, subtopic_index, _PLAN_VERSION),
             fetch=True,
         )
         if not rows:
@@ -232,11 +239,14 @@ class MaterialsService:
         execute_query(
             """
             INSERT INTO generated_subtopic_materials
-                (id, unit_code, subtopic_index, subtopic_title, material, provider)
-            VALUES (%s, %s, %s, %s, %s, %s)
-            ON CONFLICT (unit_code, subtopic_index) DO NOTHING
+                (id, unit_code, subtopic_index, subtopic_title, material, provider, plan_version)
+            VALUES (%s, %s, %s, %s, %s, %s, %s)
+            ON CONFLICT (unit_code, subtopic_index) DO UPDATE SET
+                subtopic_title = EXCLUDED.subtopic_title, material = EXCLUDED.material,
+                provider = EXCLUDED.provider, plan_version = EXCLUDED.plan_version, created_at = NOW()
+            WHERE generated_subtopic_materials.plan_version < EXCLUDED.plan_version
             """,
-            (str(uuid.uuid4()), unit_code, subtopic_index, subtopic_title, material, provider),
+            (str(uuid.uuid4()), unit_code, subtopic_index, subtopic_title, material, provider, _PLAN_VERSION),
         )
 
     def generate_learning_material(self, unit_code: str, competency_name: str) -> Dict:
@@ -322,6 +332,14 @@ class MaterialsService:
         fast regardless of how long any one subtopic's full generation
         later takes.
 
+        Each title is planned from its OWN reference group in a short call of
+        its own (see _PLAN_VERSION for why not all groups in one call), so a
+        title can only describe the group it belongs to, and every prompt fits
+        the context window. The titles chosen so far are passed along so that
+        neighbouring groups on a similar theme get titles that tell them apart.
+        One unit costs K short calls (a title is ~15 tokens) and runs once per
+        unit for the whole platform, since the list is cached.
+
         Returns {"subtopics": [{"index": int, "title": str}, ...]} -
         `index` is what generate_subtopic_material expects back, since the
         underlying grouping (_groups_for_unit) is a deterministic function
@@ -339,32 +357,35 @@ class MaterialsService:
             return {"subtopics": cached, "provider": "cache"}
 
         groups = self._groups_for_unit(unit_code)
-        reference_text = "\n\n".join(
-            f"<referensi-{i + 1}>\n" + "\n---\n".join(group) + f"\n</referensi-{i + 1}>"
-            for i, group in enumerate(groups)
-        )
+        provider = get_llm_provider()
+        titles: List[str] = []
+        for i, group in enumerate(groups):
+            title = _parse_single_title(provider.chat([{
+                "role": "user", "content": self._title_prompt(unit_code, competency_name, group, titles)}]))
+            titles.append(title or f"Subtopik {i + 1}")
+        subtopics = [{"index": i, "title": title} for i, title in enumerate(titles)]
+        self._cache_subtopics(unit_code, subtopics, provider.name)
+        return {"subtopics": subtopics, "provider": provider.name}
 
-        prompt = f"""You are a curriculum writer planning a lesson outline.
-            LANGUAGE: Bahasa Indonesia ONLY - every title must be written in Bahasa Indonesia.
+    @staticmethod
+    def _title_prompt(unit_code: str, competency_name: str, group: List[str], used: List[str]) -> str:
+        reference_text = "\n---\n".join(group)[:_PLAN_CHAR_BUDGET]
+        used_text = "\n".join(f"- {t}" for t in used) if used else "- (none yet)"
+        return f"""You are a curriculum writer naming ONE subtopic of a lesson.
+            LANGUAGE: Bahasa Indonesia ONLY.
 
             UNIT CODE: {unit_code}
             CORE COMPETENCY: {competency_name}
 
-            Below are {len(groups)} groups of reference material (wrapped in <referensi-N> tags), each about a different subtopic. For EACH group, write exactly ONE short, descriptive subtopic title in Bahasa Indonesia (roughly 4-10 words) that says specifically what that group is about. Never use a placeholder like "Referensi 1", "Kelompok 1", or a bare number as a title.
+            Below is the reference material of ONE subtopic of this unit. Write ONE short, descriptive subtopic title in Bahasa Indonesia (roughly 4-10 words) that says specifically what THIS material is about. Base the title on this material only - not on the competency in general and not on topics this material does not discuss. Never use a placeholder like "Referensi 1", "Kelompok 1", "Subtopik 1", or a bare number.
 
+            Titles already given to the other subtopics of this unit (do not repeat one; if this material is on a similar theme, name what sets it apart):
+            {used_text}
+
+            REFERENCE MATERIAL:
             {reference_text}
 
-            Output format: exactly {len(groups)} lines, nothing else - no intro, no explanation, no blank lines between them - numbered 1 to {len(groups)}, one subtopic title per line:
-            1. <judul subtopik 1>
-            2. <judul subtopik 2>
-            ..."""
-
-        provider = get_llm_provider()
-        content = provider.chat([{"role": "user", "content": prompt}])
-        titles = _parse_numbered_list(content, expected=len(groups))
-        subtopics = [{"index": i, "title": title} for i, title in enumerate(titles)]
-        self._cache_subtopics(unit_code, subtopics, provider.name)
-        return {"subtopics": subtopics, "provider": provider.name}
+            Output: the title only, on one line - no numbering, no quotes, no explanation."""
 
     def generate_subtopic_material(
         self, unit_code: str, competency_name: str, subtopic_index: int, subtopic_title: str = ""
@@ -437,29 +458,49 @@ class MaterialsService:
 
     def get_recommended_materials(self, user_id: str) -> Dict:
         """
-        Materials for units that are currently effectively Remedial - per
-        the latest Test AND not yet demonstrated Mastered in Practice
-        since that Test (see MasteryService.get_effective_remedial_units) -
-        prioritized by Neo4jService (lowest knowledge level first).
+        Materials for the units still below target per the latest evaluation
+        that tested each of them (gap_units: Pre-Test, Post-Test or a
+        re-evaluation), prioritized by Neo4jService (lowest knowledge level
+        first; Neo4j's MASTERY is synced only by evaluations, so its Remedial
+        units are the same set). A unit that has since reached target in
+        Practice stays recommended until an evaluation confirms it, marked
+        practice_reached and listed after the others.
 
         Returns:
-            {"materials": [...], "all_mastered": bool}
+            {"materials": [... each with practice_reached, practice_level],
+             "all_mastered": bool (an evaluation found no unit below target),
+             "context": {gap, reached, after, next, next_open, training_complete}}
         """
         summary = self.mastery_service.get_user_mastery_summary(user_id)
         has_attempts = bool(summary.get("success") and summary.get("has_attempts"))
-        effective_remedial = set(summary.get("effective_remedial_units", []))
+        gap = set(summary.get("gap_units", []))
+        effective = set(summary.get("effective_remedial_units", []))
+        practice_levels = self.mastery_service.practice_levels_since_last_test(user_id)
 
-        recommended = self.neo4j_service.get_recommended_materials(user_id)
-        recommended = [
-            m for m in recommended if _truncate_unit_code(m.get("unit_code")) in effective_remedial
-        ]
+        recommended = []
+        for m in self.neo4j_service.get_recommended_materials(user_id):
+            short = _truncate_unit_code(m.get("unit_code"))
+            if short in gap:
+                recommended.append(dict(m, practice_reached=short not in effective,
+                                        practice_level=practice_levels.get(short)))
+        recommended.sort(key=lambda m: m["practice_reached"])  # still below target first
 
-        # "All mastered" only once the learner has actually taken a Test -
-        # a brand-new user has no effective_remedial_units either, but
-        # hasn't earned this message yet (see get_user_mastery_summary).
-        all_mastered = has_attempts and not effective_remedial
+        rounds = self.mastery_service._evaluation_rounds_done(user_id)
+        context = {
+            "gap": sorted(u.split(".")[-1] for u in gap),
+            "at_target": sorted(u.split(".")[-1] for u in set(self.mastery_service.targets) - gap) if has_attempts else [],
+            "reached": sorted(u.split(".")[-1] for u in gap - effective),
+            "after": "Pre-Test" if rounds == 0 else ("Post-Test" if rounds == 1 else f"Re-evaluation {rounds}"),
+            "next": "Post-Test" if rounds == 0 else f"Re-evaluation {rounds + 1}",
+            "next_open": summary.get("next_test_stage") in ("post", "reeval"),
+            "training_complete": bool(summary.get("training_complete")),
+        }
+        # "All at target" only once the learner has actually taken a Test -
+        # a brand-new user has no gap_units either, but hasn't earned it yet.
+        all_mastered = has_attempts and not gap
 
         return {
             "materials": recommended,
             "all_mastered": all_mastered,
+            "context": context,
         }

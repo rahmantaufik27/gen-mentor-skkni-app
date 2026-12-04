@@ -22,9 +22,21 @@ backend/logs/
 .mcp.json
 .vscode/
 .windsurf/
+vid
+logo
+paper
+docs
 AGENTS.md
 CLAUDE.md
 opencode.jsonc
 .claude/
+venv/
+paper2/
+komar/
+ieee/
 backend/mail.ini
+backend/secret.key
 *.log
+# learners' uploaded profile photos (personal data)
+backend/storage/profile_photos/
+**/.tmp.*/

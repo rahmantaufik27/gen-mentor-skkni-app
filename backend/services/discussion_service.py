@@ -35,37 +35,56 @@ from uuid import uuid4
 from config.database import execute_query
 
 
+TITLE_MAX = 160
+THREAD_KINDS = {"question", "tip"}
+
+
 class DiscussionService:
     """CRUD for per-unit (optionally per-material) peer discussion posts."""
 
     def create_post(
         self, user_id: str, unit_code: str, body: str, parent_post_id: Optional[str] = None,
         material_id: Optional[str] = None, material_title: Optional[str] = None,
+        title: Optional[str] = None, kind: Optional[str] = None,
     ) -> Dict:
-        """Create a top-level post (parent_post_id=None) or a reply to an
-        existing post, in the unit's general discussion (material_id=None)
-        or scoped to one material. Returns {"success": True, "post_id": str}."""
+        """Create a thread (parent_post_id=None) or a reply to one, in the
+        unit's general discussion (material_id=None) or scoped to one
+        material. A thread has a one-line title and a kind ('question' or
+        'tip'); a missing title falls back to the body's first line.
+        Returns {"success": True, "post_id": str}."""
         if not unit_code:
             return {"success": False, "error": "unit_code is required"}
         body = (body or "").strip()
-        if not body:
-            return {"success": False, "error": "Post cannot be empty"}
+        title = (title or "").strip()[:TITLE_MAX]
+        if parent_post_id:
+            kind, title = "reply", None
+            if not body:
+                return {"success": False, "error": "Write your answer first."}
+        else:
+            kind = kind if kind in THREAD_KINDS else "question"
+            if not title and not body:
+                return {"success": False, "error": "Write your question first."}
+            if not title:
+                title = body.splitlines()[0][:TITLE_MAX]
+            if not body:
+                body = title
 
         try:
             post_id = str(uuid4())
             execute_query(
                 """
                 INSERT INTO unit_discussion_posts
-                    (id, unit_code, user_id, parent_post_id, body, material_id, material_title)
-                VALUES (%s, %s, %s, %s, %s, %s, %s)
+                    (id, unit_code, user_id, parent_post_id, body, material_id, material_title, title, kind)
+                VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s)
                 """,
-                (post_id, unit_code, user_id, parent_post_id, body, material_id, material_title),
+                (post_id, unit_code, user_id, parent_post_id, body, material_id, material_title, title, kind),
             )
             return {"success": True, "post_id": post_id}
         except Exception as e:
             return {"success": False, "error": f"Failed to create post: {str(e)}"}
 
-    def list_posts(self, unit_code: str, material_id: Optional[str] = None) -> Dict:
+    def list_posts(self, unit_code: str, material_id: Optional[str] = None,
+                   all_topics: bool = False, viewer_id: Optional[str] = None) -> Dict:
         """
         Every post for one unit (or, if material_id is given, just that
         material's thread within the unit), oldest first, each carrying
@@ -79,7 +98,9 @@ class DiscussionService:
         if not unit_code:
             return {"success": False, "error": "unit_code is required"}
         try:
-            if material_id:
+            if all_topics:  # every thread of the unit, general and per material
+                where_clause, params = "d.unit_code = %s", (unit_code,)
+            elif material_id:
                 where_clause, params = "d.unit_code = %s AND d.material_id = %s", (unit_code, material_id)
             else:
                 where_clause, params = "d.unit_code = %s AND d.material_id IS NULL", (unit_code,)
@@ -87,20 +108,23 @@ class DiscussionService:
             rows = execute_query(
                 f"""
                 SELECT d.id, d.parent_post_id, d.body, d.created_at, d.user_id, u.full_name,
-                       d.is_best_answer, u.profile_photo_path, d.material_id, d.material_title
+                       d.is_best_answer, u.profile_photo_path, d.material_id, d.material_title,
+                       d.title, d.kind, COALESCE(h.n, 0), COALESCE(h.mine, FALSE)
                 FROM unit_discussion_posts d
                 JOIN users u ON u.id = d.user_id
+                LEFT JOIN (SELECT post_id, COUNT(*) AS n, BOOL_OR(user_id::text = %s) AS mine
+                           FROM discussion_helpful GROUP BY post_id) h ON h.post_id = d.id
                 WHERE {where_clause}
                 ORDER BY d.created_at ASC
                 """,
-                params,
+                (str(viewer_id or ""),) + params,
                 fetch=True,
             ) or []
 
             posts_by_id: Dict[str, Dict] = {}
             top_level = []
             for (post_id, parent_id, body, created_at, post_user_id, author_name, is_best_answer,
-                 author_photo, post_material_id, post_material_title) in rows:
+                 author_photo, post_material_id, post_material_title, title, kind, helpful, helped) in rows:
                 post = {
                     "id": str(post_id),
                     "parent_post_id": str(parent_id) if parent_id else None,
@@ -112,6 +136,10 @@ class DiscussionService:
                     "is_best_answer": bool(is_best_answer),
                     "material_id": post_material_id,
                     "material_title": post_material_title,
+                    "title": None if parent_id else (title or (body or "").splitlines()[0][:TITLE_MAX]),
+                    "kind": kind or ("reply" if parent_id else "question"),
+                    "helpful": int(helpful or 0),
+                    "helped_by_me": bool(helped),
                     "replies": [],
                 }
                 posts_by_id[post["id"]] = post
@@ -128,13 +156,14 @@ class DiscussionService:
         except Exception as e:
             return {"success": False, "error": f"Failed to list posts: {str(e)}"}
 
-    def get_post_counts(self) -> Dict:
+    def get_post_counts(self, threads_only: bool = False) -> Dict:
         """Post count per unit_code, across ALL units in one query - used
         by the frontend's unit picker so learners can see where the
         discussion is actually active."""
         try:
             rows = execute_query(
-                "SELECT unit_code, COUNT(*) FROM unit_discussion_posts GROUP BY unit_code",
+                "SELECT unit_code, COUNT(*) FROM unit_discussion_posts "
+                + ("WHERE parent_post_id IS NULL " if threads_only else "") + "GROUP BY unit_code",
                 fetch=True,
             ) or []
             return {"success": True, "counts": {unit_code: count for unit_code, count in rows}}
@@ -207,6 +236,32 @@ class DiscussionService:
             return {"success": True}
         except Exception as e:
             return {"success": False, "error": f"Failed to update best answer: {str(e)}"}
+
+    def toggle_helpful(self, user_id: str, post_id: str) -> Dict:
+        """Mark / unmark a reply as helpful (once per learner; not your own)."""
+        if not post_id:
+            return {"success": False, "error": "post_id is required"}
+        try:
+            rows = execute_query("SELECT user_id FROM unit_discussion_posts WHERE id::text = %s",
+                                 (str(post_id),), fetch=True)
+            if not rows:
+                return {"success": False, "error": "Post not found"}
+            if str(rows[0][0]) == str(user_id):
+                return {"success": False, "error": "You can't mark your own post as helpful."}
+            existing = execute_query(
+                "SELECT 1 FROM discussion_helpful WHERE post_id::text = %s AND user_id = %s",
+                (str(post_id), user_id), fetch=True)
+            if existing:
+                execute_query("DELETE FROM discussion_helpful WHERE post_id::text = %s AND user_id = %s",
+                              (str(post_id), user_id))
+            else:
+                execute_query("INSERT INTO discussion_helpful (post_id, user_id) VALUES (%s, %s) ON CONFLICT DO NOTHING",
+                              (str(post_id), user_id))
+            count = execute_query("SELECT COUNT(*) FROM discussion_helpful WHERE post_id::text = %s",
+                                  (str(post_id),), fetch=True)[0][0]
+            return {"success": True, "helpful": count, "helped_by_me": not existing}
+        except Exception as e:
+            return {"success": False, "error": f"Failed to update: {str(e)}"}
 
     def delete_post(self, user_id: str, post_id: str) -> Dict:
         """Delete a post (and its replies, via ON DELETE CASCADE) - scoped

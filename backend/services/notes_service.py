@@ -25,7 +25,7 @@ from uuid import uuid4
 from config.database import execute_query
 
 # The three supported content sources.
-VALID_SOURCE_TYPES = {"material", "question", "chat"}
+VALID_SOURCE_TYPES = {"material", "question", "chat", "note", "discussion"}  # note = an old free note, moved to the Inbox
 
 
 class NotesService:

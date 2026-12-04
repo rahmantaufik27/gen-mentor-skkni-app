@@ -4,80 +4,52 @@ Learning Reflection API utilities for frontend integration.
 Thin httpx wrappers around the backend's /api/reflection/* endpoints, matching
 the {"success": bool, ...}-never-raises convention used by the other api utils.
 
-Question text/keys/types come from the backend config (get_reflection_questions);
-answers are per-user and keyed by the stable question_key.
+The question config (steps, options, units) comes from the backend; each
+saved reflection is an "entry" with its own entry_id (see
+backend/services/reflection_service.py).
 """
 
-import httpx
-import streamlit as st
+from utils import api_http as httpx  # adds the learner API token
 from config import backend_endpoint
 
 _TIMEOUT = 20
 
 
-def get_reflection_questions() -> dict:
-    """Return the reflection question configuration (sections + questions)."""
+def _call(method: str, path: str, **kwargs) -> dict:
     try:
-        response = httpx.get(f"{backend_endpoint}api/reflection/questions", timeout=_TIMEOUT)
-        if response.status_code == 200:
-            return response.json()
-        return {"success": False, "error": f"Status code: {response.status_code}"}
-    except Exception as e:
-        return {"success": False, "error": str(e)}
-
-
-def get_reflection_answers() -> dict:
-    """Return the current user's saved answers, keyed by question_key."""
-    try:
-        user_id = st.session_state.get("userId")
-        if not user_id:
-            return {"success": False, "error": "User not authenticated"}
-        response = httpx.get(
-            f"{backend_endpoint}api/reflection/answers",
-            params={"user_id": user_id}, timeout=_TIMEOUT,
-        )
-        if response.status_code == 200:
-            return response.json()
-        return {"success": False, "error": f"Status code: {response.status_code}"}
-    except Exception as e:
-        return {"success": False, "error": str(e)}
-
-
-def save_reflection_answer(question_key: str, answer_text: str = None, answer_number: int = None) -> dict:
-    """Create or update the current user's answer to one question (upsert)."""
-    try:
-        user_id = st.session_state.get("userId")
-        if not user_id:
-            return {"success": False, "error": "User not authenticated"}
-        payload = {"user_id": user_id, "question_key": question_key}
-        if answer_text is not None:
-            payload["answer_text"] = answer_text
-        if answer_number is not None:
-            payload["answer_number"] = answer_number
-        response = httpx.post(f"{backend_endpoint}api/reflection/answers", json=payload, timeout=_TIMEOUT)
-        if response.status_code == 200:
-            return response.json()
-        # Surface the backend's specific validation error when present.
+        response = getattr(httpx, method)(f"{backend_endpoint}api/reflection/{path}", timeout=_TIMEOUT, **kwargs)
         try:
-            return response.json()
+            body = response.json()
         except Exception:
-            return {"success": False, "error": f"Status code: {response.status_code}"}
-    except Exception as e:
-        return {"success": False, "error": str(e)}
-
-
-def delete_reflection_answer(question_key: str) -> dict:
-    """Delete the current user's answer to one question."""
-    try:
-        user_id = st.session_state.get("userId")
-        if not user_id:
-            return {"success": False, "error": "User not authenticated"}
-        response = httpx.request(
-            "DELETE", f"{backend_endpoint}api/reflection/answers",
-            json={"user_id": user_id, "question_key": question_key}, timeout=_TIMEOUT,
-        )
+            body = {}
         if response.status_code == 200:
-            return response.json()
-        return {"success": False, "error": f"Status code: {response.status_code}"}
+            return body
+        return {"success": False, "error": body.get("error") or f"Status code: {response.status_code}"}
     except Exception as e:
         return {"success": False, "error": str(e)}
+
+
+def get_reflection_questions() -> dict:
+    """The guided-reflection config: steps, questions, options, units."""
+    return _call("get", "questions")
+
+
+def list_reflections() -> dict:
+    """The learner's reflections, newest first ({"entries": [...]})."""
+    return _call("get", "entries")
+
+
+def save_reflection(entry_id, unit_code, answers: dict) -> dict:
+    """Create (entry_id None) or update a reflection. Returns {"entry_id": ...}."""
+    return _call("post", "entries", json={"entry_id": entry_id, "unit_code": unit_code, "answers": answers})
+
+
+def set_reflection_followup(entry_id: str, status: str) -> dict:
+    """How a past plan went: done | partly | notyet."""
+    return _call("put", f"entries/{entry_id}/followup", json={"status": status})
+
+
+def get_efficacy(unit_code: str) -> dict:
+    """Confidence per SKKNI element over time, against what the learner has shown
+    (services/efficacy_service.py): {"points", "elements", "calibration", "current_level", "target"}."""
+    return _call("get", "efficacy", params={"unit_code": unit_code})

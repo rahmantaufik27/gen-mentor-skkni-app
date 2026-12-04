@@ -18,7 +18,7 @@ from utils.theme import inject_theme
 if "registration_error" not in st.session_state:
     st.session_state.registration_error = None
 
-st.set_page_config(page_title="GAMASKILL - Create account", page_icon="🎓", layout="wide", initial_sidebar_state="collapsed")
+st.set_page_config(page_title="GAMASKILL - Create account", page_icon="assets/brand/favicon.png", layout="wide", initial_sidebar_state="collapsed")
 
 hide_app_chrome()
 inject_theme()

@@ -30,7 +30,7 @@ if "login_mode" not in st.session_state:
 if "unverified_email" not in st.session_state:
     st.session_state.unverified_email = None
 
-st.set_page_config(page_title="GAMASKILL - Sign in", page_icon="🎓", layout="wide", initial_sidebar_state="collapsed")
+st.set_page_config(page_title="GAMASKILL - Sign in", page_icon="assets/brand/favicon.png", layout="wide", initial_sidebar_state="collapsed")
 
 hide_app_chrome()
 inject_theme()
@@ -55,7 +55,9 @@ def login_user(email: str, password: str):
     """Authenticate user with the backend. Returns (ok, message, user, email_not_verified)."""
     ok, message, result = _auth_post("login", {"email": email, "password": password})
     if ok:
-        return True, "Login successful", result.get("user", {}), False
+        user = dict(result.get("user", {}))
+        user["token"] = result.get("token")  # API token, see utils/api_http.py
+        return True, "Login successful", user, False
     return False, message, None, bool(result.get("email_not_verified"))
 
 
@@ -80,8 +82,7 @@ brand_col, form_col = st.columns([1.05, 1], gap="small")
 # LEFT: brand panel
 # ============================================================================
 with brand_col:
-    brand_panel("Know your level on every unit. <em>Then close the gap.</em>",
-                "Pick up where you left off: your levels, recommended materials and practice questions are waiting.")
+    brand_panel("Know your level on every unit. <em>Then close the gap.</em>")
 
 # ============================================================================
 # RIGHT: form
@@ -205,6 +206,7 @@ with form_col:
                     if success:
                         st.session_state.logged_in = True
                         st.session_state.userId = user_data["id"]
+                        st.session_state.auth_token = user_data.get("token")
                         st.session_state.user_name = user_data["full_name"]
                         st.session_state.user_email = user_data["email"]
                         st.session_state.user_photo = user_data.get("profile_photo_path")

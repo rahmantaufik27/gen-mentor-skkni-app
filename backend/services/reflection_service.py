@@ -1,40 +1,48 @@
 """
-Learning Reflection service.
+Learning Reflection service (guided reflection).
 
-Standalone module for the Learning Reflection feature. Two responsibilities:
+Questions come from data/reflection_questions.json: three steps (Before /
+Take-away / Next), each question a set of tappable options (single or
+multi), an optional "Other..." free-text answer, or a 1-5 rating.
 
-  1. Serve the reflection QUESTION CONFIG from data/reflection_questions.json
-     (the single source of truth for question text/keys/types). Questions may
-     change dynamically - only the stable question_key is ever persisted, never
-     the text, so stored answers stay valid across wording changes.
+Storage: ONE table, user_reflections, one row per (reflection entry,
+question). A learner can keep many reflections; the rows of one share an
+entry_id and a unit_code (see migrations/019_reflection_entries.py):
+  selected_options  the options tapped (JSONB list)
+  other_text        what was typed under "Other..."
+  answer_text       readable version of both (for admin views/exports)
+  answer_number     the 1-5 motivation rating
+The follow-up on a plan ("did you do it?") is one more row of the entry,
+question_key 'followup_status', answer_text done | partly | notyet.
 
-  2. CRUD a user's ANSWERS in its own user_reflections table (one row per
-     user+question_key, upserted on edit). Every query is scoped to user_id, so
-     one user can never read or write another user's reflection data.
-
-Additive and independent: it reads/writes only its own table and its own config
-file; nothing else in the app has to change for it to work.
+Every query is scoped to user_id.
 """
 
 import json
 import os
-from typing import Dict, Optional
+import uuid
+from typing import Dict, List, Optional
 
 from config.database import execute_query
 
-# question_key -> question config, built once from the JSON on first use.
 _CONFIG_PATH = os.path.join(
     os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
     "data", "reflection_questions.json",
 )
+FOLLOWUP_KEY = "followup_status"
+OTHER_MAX = 500
+
+
+def _iso(value):
+    return value.isoformat() if value else None
 
 
 class ReflectionService:
-    """Config-backed reflection questions + per-user answer storage."""
+    """Config-backed reflection questions + per-user reflection entries."""
 
     def __init__(self, config_path: Optional[str] = None):
         self.config_path = config_path or _CONFIG_PATH
-        self._config = None  # lazy-loaded
+        self._config = None
 
     # -- Config ------------------------------------------------------------
 
@@ -45,120 +53,205 @@ class ReflectionService:
         return self._config
 
     def get_questions(self) -> Dict:
-        """
-        Return the reflection question configuration (sections + questions),
-        exactly as authored in data/reflection_questions.json.
-        """
+        """The guided-reflection config, with each unit's SKKNI elements as "I can..." statements for
+        the self-efficacy question (one 1-5 rating per element)."""
         try:
-            config = self._load_config()
-            return {"success": True, **config}
+            cfg = dict(self._load_config())
+            cfg["units"] = [dict(u, elements=self._efficacy_items(u["code"])) for u in cfg.get("units", [])]
+            return {"success": True, **cfg}
         except Exception as e:
             return {"success": False, "error": f"Failed to load reflection questions: {str(e)}"}
 
-    def _question_index(self) -> Dict[str, Dict]:
-        """Flatten config to {question_key: question_dict} for validation/typing."""
-        index = {}
-        for section in self._load_config().get("sections", []):
-            for q in section.get("questions", []):
-                index[q["key"]] = q
-        return index
+    @staticmethod
+    def _efficacy_items(unit_code: str) -> List[Dict]:
+        """[{"nomor", "text", "statement"}] for a unit: "Saya bisa ..." from the element's own words."""
+        from services import skkni_context as ctx
+        try:
+            items = []
+            for e in ctx.elements(unit_code):
+                text = (e.get("text") or "").strip()
+                items.append({"nomor": e["nomor"], "text": text,
+                              "statement": "Saya bisa " + (text[:1].lower() + text[1:] if text else "")})
+            return items
+        except Exception:
+            return []
 
-    # -- Answers -----------------------------------------------------------
+    def _questions(self) -> Dict[str, Dict]:
+        return {q["key"]: q for step in self._load_config().get("steps", []) for q in step.get("questions", [])}
 
-    def get_answers(self, user_id: str) -> Dict:
-        """
-        Return all of a user's saved answers keyed by question_key. Scoped to
-        user_id, so it only ever returns that user's own reflections.
+    def _units(self) -> Dict[str, Dict]:
+        return {u["code"]: u for u in self._load_config().get("units", [])}
 
-        Returns:
-            {"success": True, "answers": {question_key: {answer_text,
-             answer_number, created_at, updated_at}}}
-        """
+    # -- Reading -----------------------------------------------------------
+
+    def list_entries(self, user_id: str) -> Dict:
+        """All of a learner's reflections, newest first:
+        [{entry_id, unit_code, created_at, updated_at, followup_status,
+          answers: {question_key: {selected, other, number, text}}}]"""
         try:
             rows = execute_query(
                 """
-                SELECT question_key, answer_text, answer_number, created_at, updated_at
+                SELECT entry_id, unit_code, question_key, selected_options, other_text,
+                       answer_text, answer_number, created_at, updated_at
                 FROM user_reflections WHERE user_id = %s
+                ORDER BY created_at
                 """,
                 (user_id,),
                 fetch=True,
             ) or []
-            answers = {
-                qkey: {
-                    "answer_text": answer_text,
-                    "answer_number": answer_number,
-                    "created_at": created_at.isoformat() if created_at else None,
-                    "updated_at": updated_at.isoformat() if updated_at else None,
+            entries: Dict[str, Dict] = {}
+            for entry_id, unit_code, qkey, selected, other, text, number, created, updated in rows:
+                e = entries.setdefault(str(entry_id), {
+                    "entry_id": str(entry_id), "unit_code": unit_code, "answers": {},
+                    "followup_status": None, "created_at": created, "updated_at": updated,
+                })
+                e["unit_code"] = e["unit_code"] or unit_code
+                if created and (e["created_at"] is None or created < e["created_at"]):
+                    e["created_at"] = created
+                if updated and (e["updated_at"] is None or updated > e["updated_at"]):
+                    e["updated_at"] = updated
+                if qkey == FOLLOWUP_KEY:
+                    e["followup_status"] = text
+                    continue
+                e["answers"][qkey] = {
+                    "selected": selected if isinstance(selected, list) else [],
+                    # rows from before the guided form only have answer_text
+                    "other": other if other is not None else (text if not selected else None),
+                    "number": number,
+                    "text": text,
                 }
-                for qkey, answer_text, answer_number, created_at, updated_at in rows
-            }
-            return {"success": True, "answers": answers}
+            result = sorted(entries.values(), key=lambda e: e["created_at"] or 0, reverse=True)
+            for e in result:
+                e["created_at"], e["updated_at"] = _iso(e["created_at"]), _iso(e["updated_at"])
+            return {"success": True, "entries": result}
         except Exception as e:
-            return {"success": False, "error": f"Failed to load reflection answers: {str(e)}"}
+            return {"success": False, "error": f"Failed to load reflections: {str(e)}"}
 
-    def save_answer(
-        self,
-        user_id: str,
-        question_key: str,
-        answer_text: Optional[str] = None,
-        answer_number: Optional[int] = None,
-    ) -> Dict:
-        """
-        Create or update (upsert) a user's answer to one configured question.
+    def _entry_owner(self, entry_id: str) -> Optional[str]:
+        rows = execute_query("SELECT user_id FROM user_reflections WHERE entry_id = %s LIMIT 1", (entry_id,), fetch=True)
+        return str(rows[0][0]) if rows else None
 
-        Validates question_key against the config and enforces the question's
-        type (a 'rating' question requires a numeric answer within its
-        min/max; a 'text' question requires non-empty text).
-        """
+    # -- Writing -----------------------------------------------------------
+
+    def save_entry(self, user_id: str, entry_id: Optional[str], unit_code: Optional[str], answers: Dict) -> Dict:
+        """Create (entry_id None) or update one reflection. `answers` maps
+        question_key -> {"selected": [...], "other": str, "number": int}; a
+        question left empty is removed from the entry. Returns the entry_id."""
         try:
-            index = self._question_index()
-            question = index.get(question_key)
-            if not question:
-                return {"success": False, "error": f"Unknown question_key '{question_key}'"}
+            questions, units = self._questions(), self._units()
+            if unit_code and unit_code not in units:
+                return {"success": False, "error": f"Unknown unit '{unit_code}'"}
+            if not isinstance(answers, dict):
+                return {"success": False, "error": "answers must be an object"}
 
-            qtype = question.get("type", "text")
-            norm_text: Optional[str] = None
-            norm_number: Optional[int] = None
-
-            if qtype == "rating":
-                if answer_number is None:
-                    return {"success": False, "error": "A numeric answer is required for this question"}
+            if entry_id:
                 try:
-                    norm_number = int(answer_number)
-                except (TypeError, ValueError):
-                    return {"success": False, "error": "Answer must be a whole number"}
-                lo, hi = int(question.get("min", 1)), int(question.get("max", 5))
-                if not (lo <= norm_number <= hi):
-                    return {"success": False, "error": f"Answer must be between {lo} and {hi}"}
+                    entry_id = str(uuid.UUID(str(entry_id)))
+                except ValueError:
+                    return {"success": False, "error": "Invalid entry_id"}
+                owner = self._entry_owner(entry_id)
+                if owner and owner != str(user_id):
+                    return {"success": False, "error": "This reflection belongs to another user."}
             else:
-                norm_text = (answer_text or "").strip()
-                if not norm_text:
-                    return {"success": False, "error": "Answer cannot be empty"}
+                entry_id = str(uuid.uuid4())
 
+            rows, empty = [], []
+            for qkey, question in questions.items():
+                raw = answers.get(qkey) or {}
+                qtype = question.get("type")
+                if qtype == "efficacy":
+                    # one 1-5 rating per SKKNI element of the unit: {"ratings": {"1": 4, ...}}
+                    valid = {e["nomor"] for e in self._efficacy_items(unit_code)} if unit_code else set()
+                    lo, hi = int(question.get("min", 1)), int(question.get("max", 5))
+                    ratings = []
+                    for k, v in (raw.get("ratings") or {}).items():
+                        try:
+                            n, r = int(k), int(v)
+                        except (TypeError, ValueError):
+                            continue
+                        if n in valid and lo <= r <= hi:
+                            ratings.append({"element": n, "rating": r})
+                    if not ratings:
+                        empty.append(qkey)
+                        continue
+                    ratings.sort(key=lambda x: x["element"])
+                    avg = sum(x["rating"] for x in ratings) / len(ratings)
+                    text = " · ".join(f"E{x['element']} {x['rating']}" for x in ratings)
+                    rows.append((qkey, ratings, None, text, round(avg)))
+                    continue
+                if qtype == "rating":
+                    number = raw.get("number")
+                    if number in (None, ""):
+                        empty.append(qkey)
+                        continue
+                    number = int(number)
+                    lo, hi = int(question.get("min", 1)), int(question.get("max", 5))
+                    if not lo <= number <= hi:
+                        return {"success": False, "error": f"{question['text']}: must be {lo}-{hi}"}
+                    rows.append((qkey, [], None, str(number), number))
+                    continue
+
+                allowed = list(question.get("options") or [])
+                if question.get("options_from_unit"):
+                    allowed = list((units.get(unit_code) or {}).get("known", []))
+                    # plus the cues on the learner's own Cornell sheet for this unit
+                    # (the Reflection page offers them as "From your notes")
+                    allowed += [r[0] for r in execute_query(
+                        "SELECT cue FROM user_note_cards WHERE user_id = %s AND unit_code = %s",
+                        (user_id, unit_code), fetch=True) or []]
+                selected = [s for s in (raw.get("selected") or []) if s in allowed]
+                if qtype == "single":
+                    selected = selected[:1]
+                other = (raw.get("other") or "").strip()[:OTHER_MAX] if question.get("other") else ""
+                if not selected and not other:
+                    empty.append(qkey)
+                    continue
+                text = "; ".join(selected + ([f"Other: {other}"] if other else []))
+                rows.append((qkey, selected, other or None, text, None))
+
+            for qkey, selected, other, text, number in rows:
+                execute_query(
+                    """
+                    INSERT INTO user_reflections
+                        (user_id, entry_id, unit_code, question_key, selected_options, other_text, answer_text, answer_number)
+                    VALUES (%s, %s, %s, %s, %s::jsonb, %s, %s, %s)
+                    ON CONFLICT (entry_id, question_key) DO UPDATE SET
+                        unit_code = EXCLUDED.unit_code, selected_options = EXCLUDED.selected_options,
+                        other_text = EXCLUDED.other_text, answer_text = EXCLUDED.answer_text,
+                        answer_number = EXCLUDED.answer_number, updated_at = NOW()
+                    """,
+                    (user_id, entry_id, unit_code, qkey, json.dumps(selected), other, text, number),
+                )
+            if empty:
+                execute_query(
+                    "DELETE FROM user_reflections WHERE user_id = %s AND entry_id = %s AND question_key = ANY(%s)",
+                    (user_id, entry_id, empty),
+                )
+            # keep the unit on every row of the entry (incl. a follow-up row)
+            execute_query("UPDATE user_reflections SET unit_code = %s WHERE user_id = %s AND entry_id = %s",
+                          (unit_code, user_id, entry_id))
+            return {"success": True, "entry_id": entry_id, "answered": len(rows)}
+        except Exception as e:
+            return {"success": False, "error": f"Failed to save reflection: {str(e)}"}
+
+    def set_followup(self, user_id: str, entry_id: str, status: str) -> Dict:
+        """Record how a past plan went: done | partly | notyet."""
+        options = self._load_config().get("followup_options", {})
+        if status not in options:
+            return {"success": False, "error": "status must be one of " + ", ".join(options)}
+        try:
+            owner = self._entry_owner(entry_id)
+            if owner != str(user_id):
+                return {"success": False, "error": "Reflection not found"}
+            unit = execute_query("SELECT unit_code FROM user_reflections WHERE entry_id = %s LIMIT 1", (entry_id,), fetch=True)
             execute_query(
                 """
-                INSERT INTO user_reflections (user_id, question_key, answer_text, answer_number)
-                VALUES (%s, %s, %s, %s)
-                ON CONFLICT (user_id, question_key)
-                DO UPDATE SET answer_text = EXCLUDED.answer_text,
-                              answer_number = EXCLUDED.answer_number,
-                              updated_at = NOW()
+                INSERT INTO user_reflections (user_id, entry_id, unit_code, question_key, answer_text)
+                VALUES (%s, %s, %s, %s, %s)
+                ON CONFLICT (entry_id, question_key) DO UPDATE SET answer_text = EXCLUDED.answer_text, updated_at = NOW()
                 """,
-                (user_id, question_key, norm_text, norm_number),
+                (user_id, entry_id, unit[0][0] if unit else None, FOLLOWUP_KEY, status),
             )
             return {"success": True}
         except Exception as e:
-            return {"success": False, "error": f"Failed to save reflection answer: {str(e)}"}
-
-    def delete_answer(self, user_id: str, question_key: str) -> Dict:
-        """Delete a single answer for this user + question_key (scoped to the user)."""
-        if not question_key:
-            return {"success": False, "error": "question_key is required"}
-        try:
-            execute_query(
-                "DELETE FROM user_reflections WHERE user_id = %s AND question_key = %s",
-                (user_id, question_key),
-            )
-            return {"success": True, "deleted": True}
-        except Exception as e:
-            return {"success": False, "error": f"Failed to delete reflection answer: {str(e)}"}
+            return {"success": False, "error": f"Failed to save follow-up: {str(e)}"}

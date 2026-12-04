@@ -21,7 +21,7 @@ import plotly.express as px
 import streamlit as st
 
 from components.test_analytics_view import _summary_html, _unit_row_html, _units_card_html
-from data.skkni_ladder import ACTIVE_LEVEL, LADDER
+from data.skkni_ladder import ACTIVE_LEVEL, ACTIVE_ROLE, LADDER
 from utils.admin_api import (
     admin_action, admin_admins, admin_export, admin_learner, admin_lesson, admin_view,
     update_all_users_inference_method, update_inference_method,
@@ -144,7 +144,7 @@ def render_overview():
     c1.metric("Learners", data["real_learners"], help=f"Plus {data['test_accounts']} test accounts")
     c2.metric("Pre-Test done", data["tested"])
     c3.metric("Practising", data["practising"], help="At least one Practice session")
-    c4.metric("Post-Test passed", data["passed"], help="All six units mastered")
+    c4.metric("Training complete", data["passed"], help="Every unit at target after the Post-Test and any re-evaluations")
 
     left, right = st.columns(2)
     with left:
@@ -278,7 +278,8 @@ def render_learner(user_id: str):
             rows.append(_unit_row_html(unit["code"], unit["title"], _rank(unit["level"]), _rank(unit["target"]), unit["met"], note))
         st.markdown(_units_card_html(
             "Level on each unit",
-            "The bar shows the latest level. The line on the right is the unit's history: Pre-Test, each Practice session, Post-Test.",
+            "The bar shows the latest level. The line on the right is the unit's history in time order: Pre-Test, "
+            "each Practice session, the Post-Test and any re-evaluation.",
             "".join(rows)), unsafe_allow_html=True)
 
     tab_tests, tab_practice, tab_activity, tab_notes = st.tabs(["Tests", "Practice sessions", "Activity", "Notes and reflections"])
@@ -286,7 +287,7 @@ def render_learner(user_id: str):
         if not result["tests"]:
             st.info("No test taken yet.")
         for test in result["tests"]:
-            name = "Pre-Test" if test["stage"] == "pre" else "Post-Test"
+            name = test.get("label") or ("Pre-Test" if test["stage"] == "pre" else "Post-Test")
             c1, c2, c3, c4 = st.columns(4)
             c1.metric(name, "Passed" if test["passed"] else "Not passed")
             c2.metric("Taken on", _date(test["completed_at"]))
@@ -317,17 +318,20 @@ def render_learner(user_id: str):
             st.markdown("###### Materials opened, by unit")
             _bars([(m["unit"], m["views"]) for m in result["material_views"]], "green")
         st.markdown("###### Latest activity")
-        labels = {"login": "Logged in", "material_view": "Opened a material", "chatbot_prompt": "Asked the chatbot"}
+        labels = {"login": "Logged in", "material_view": "Opened a material", "chatbot_prompt": "Asked the chatbot",
+                  "note_selftest": "Self-tested a note"}
         st.dataframe(pd.DataFrame([{"When": _date(a["at"], True), "What": labels.get(a["type"], a["type"]), "Unit": a["detail"]}
                                    for a in result["recent_activity"]]), use_container_width=True, hide_index=True)
     with tab_notes:
         c1, c2, c3 = st.columns(3)
         c1.metric("Saved notes", result["counts"]["notes"])
-        c2.metric("Free notes", result["counts"]["free_notes"])
+        c2.metric("Note cues", result["counts"]["note_cues"])
         c3.metric("Reflection answers", result["counts"]["reflections"])
         if result["reflections"]:
             st.markdown("###### Reflection answers")
-            st.dataframe(pd.DataFrame([{"Question": r["question"].replace("reflect_", "").replace("_", " "),
+            st.dataframe(pd.DataFrame([{"Reflection": (r.get("entry_id") or "")[:8],
+                                        "Unit": r.get("unit_code") or "-",
+                                        "Question": r["question"].replace("reflect_", "").replace("cue_", "").replace("_", " "),
                                         "Answer": r["answer"], "Updated": _date(r["updated_at"])}
                                        for r in result["reflections"]]), use_container_width=True, hide_index=True)
 
@@ -406,7 +410,8 @@ def render_engagement():
         st.markdown("###### Activity in the last 30 days")
         _bars([("Logins", counts.get("login", 0)), ("Materials opened", counts.get("material_view", 0)),
                ("Practice sessions", counts.get("practice_session", 0)), ("Chatbot messages", counts.get("chatbot_prompt", 0)),
-               ("Notes saved", counts.get("note_saved", 0)), ("Reflections", counts.get("reflection", 0))])
+               ("Notes saved", counts.get("note_saved", 0)), ("Note self-tests", counts.get("note_selftest", 0)),
+               ("Reflections", counts.get("reflection", 0))])
     with right:
         st.markdown("###### Materials opened, by unit")
         if data["views_by_unit"]:
@@ -475,7 +480,7 @@ def render_kkni():
     level = st.radio("Level", sorted(LADDER), index=sorted(LADDER).index(ACTIVE_LEVEL), horizontal=True,
                      format_func=lambda l: f"Level {l}" + (" (live)" if l == ACTIVE_LEVEL else ""))
     live = level == ACTIVE_LEVEL
-    roles = "".join(f'<div class="gm-ad-role {"live" if live else ""}">{escape(role)}</div>' for role in LADDER[level])
+    roles = "".join(f'<div class="gm-ad-role {"live" if live and role == ACTIVE_ROLE else ""}">{escape(role)}</div>' for role in LADDER[level])
     st.markdown(f'<div class="gm-ad-card"><div class="gm-ad-roles">{roles}</div></div>', unsafe_allow_html=True)
     if not live:
         st.info("Preview only: learners see these role names on the ladder, but there are no units behind them yet.")
@@ -653,8 +658,8 @@ def render_questions():
             f'<div class="gm-da-why">{stats}</div>{explanation}</div>', unsafe_allow_html=True)
 
     notes = ("A question is flagged \"Review\" when one wrong answer was picked more often than the key (asked at "
-             "least 3 times): the key may be wrong or the wording unclear. Figures come from Pre-Test and Post-Test "
-             "answers; Practice answers are not stored per question. Answers from test accounts are left out unless "
+             "least 3 times): the key may be wrong or the wording unclear. Figures come from Pre-Test, Post-Test and "
+             "re-evaluation answers; Practice answers are not stored per question. Answers from test accounts are left out unless "
              "included above, because automated test runs always pick the first option.")
     if data["old_bank_questions"]:
         notes += (f" {data['old_bank_answers']} recorded answers belong to {data['old_bank_questions']} questions from "
@@ -697,7 +702,8 @@ def render_gain():
     data = _load("gain", include_test="1" if include_test else "")
     if not data:
         return
-    st.caption("Pre-Test against Post-Test, for learners who took both.")
+    st.caption("Pre-Test against Post-Test (the first evaluation after Practice), for learners who took both. "
+               "Re-evaluations are not counted here; the learner list shows each unit's latest level.")
     c1, c2, c3, c4 = st.columns(4)
     c1.metric("Took both tests", f"{data['both']} of {data['tested']}")
     c2.metric("Avg. Pre-Test points", "-" if data["pre_avg_score"] is None else data["pre_avg_score"])

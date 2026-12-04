@@ -79,6 +79,11 @@ def init_auth_routes(app):
         """Upload a user's profile photo endpoint."""
         return AuthController.upload_profile_photo()
 
+    @auth_bp.route("/profile-photo", methods=["DELETE"])
+    def delete_profile_photo():
+        """Remove the signed-in user's profile photo endpoint."""
+        return AuthController.delete_profile_photo()
+
     @auth_bp.route("/profile-photo/<user_id>", methods=["GET"])
     def get_profile_photo(user_id):
         """Serve a user's profile photo file endpoint."""

@@ -12,32 +12,28 @@ get_recommended_questions), via a separate session-based backend
 quiz_attempts/user_mastery_level. Test remains the sole source of mastery
 truth; Practice is purely for reinforcement.
 
-On completion, a "View Practice Review" button opens, on demand, a Review
-Practice section (per-question detail + each covered unit's inferred
-Knowledge Level, via the same Manual/DBN strategy Test uses) - not shown
-automatically, so the results screen stays focused on the score summary
-by default. See _render_practice_review(); the same table layout is also
-used by pages/test.py::show_test_history() for Test History's per-attempt
-review, so the two stay visually consistent.
+The start page lists the units the next session covers and every past session
+(score, units, the pattern across its mistakes, feedback status); a kept session
+reopens in the results page.
+
+On completion the results page (components/practice_results.py) shows the score,
+right/wrong per thinking level, each unit's level against its target, what the
+mistakes have in common and feedback on each wrong answer (never the correct
+option), with next steps into Notes and Reflection.
 """
 
-import pandas as pd
+from datetime import datetime
+from html import escape
+
 import streamlit as st
 
-from utils.practice_api import start_practice, get_question, submit_answer, complete_practice
+from utils.practice_api import (start_practice, get_question, submit_answer, complete_practice,
+                                get_practice_history, get_practice_session)
 from utils.gating import get_learning_gating
-from utils.quiz_api import get_unit_code_map
 from utils.notes_api import get_saved_source_ids, SOURCE_QUESTION
 from utils.theme import render_exam_navigator, confirm_exam_action
 from components.notes import render_save_button
-
-
-def _get_code_map() -> dict:
-    """Truncated -> full unit_code map (see utils/quiz_api.py::get_unit_code_map and
-    components/mastery_dashboard.py's identical helper). Falls back to an empty map on
-    failure so callers can always .get(code, code) without special-casing errors."""
-    result = get_unit_code_map()
-    return result.get("unit_codes", {}) if result.get("success") else {}
+from components.practice_results import render_practice_results
 
 
 def initialize_practice_state():
@@ -85,68 +81,200 @@ def render_practice():
         _render_practice_results()
 
 
+def _when(value) -> str:
+    """ISO time -> "23 Nov · 09:12" (with the year when it is not this year)."""
+    try:
+        t = datetime.fromisoformat(str(value))
+    except (TypeError, ValueError):
+        return "-"
+    return t.strftime("%d %b · %H:%M" if t.year == datetime.now().year else "%d %b %Y · %H:%M").lstrip("0")
+
+
+def _session_key(s: dict) -> str:
+    return s.get("session_id") or s.get("completed_at") or ""
+
+
+def _begin_practice():
+    result = start_practice()
+    if result.get("success"):
+        st.session_state.practice_session_id = result.get("session_id")
+        st.session_state.practice_current_question = 0
+        st.session_state.practice_started = True
+        st.session_state.practice_completed = False
+        st.rerun()
+    st.error(result.get("error", "No practice questions recommended right now."))
+
+
+def _render_next_card(gating: dict, next_units: list):
+    """Navy card: what the next session covers, and the Start button."""
+    with st.container(key="gm_ph_next"):
+        if not gating["practice_enabled"]:
+            st.markdown('<div class="gm-ph-nx"><div class="k">Next session</div><div class="t">Practice opens after '
+                        'your Pre-Test</div><div class="s">The Pre-Test shows which units are below target; Practice '
+                        'then works on those.</div></div>', unsafe_allow_html=True)
+            if st.button("Go to Test", key="practice_disabled_go_test", type="primary"):
+                st.session_state.current_page = "test"
+                st.rerun()
+            return
+        if not next_units:
+            st.markdown('<div class="gm-ph-nx"><div class="k">Next session</div><div class="t">Every unit is at its '
+                        'target in Practice</div><div class="s">Nothing is left to practise for now. Your next step is '
+                        'on the Test page, where an evaluation confirms it.</div></div>', unsafe_allow_html=True)
+            if st.button("Go to Test", key="gm_ph_go_test", type="primary"):
+                st.session_state.current_page = "test"
+                st.rerun()
+            return
+        chips = "".join(
+            f'<span><b>{escape(u["short"])}</b> {escape(u["name"])} · {escape(u.get("level") or "no level")} → '
+            f'{escape(u.get("target") or "C4")}</span>' for u in next_units)
+        n = len(next_units)
+        st.markdown(f'<div class="gm-ph-nx"><div class="k">Next session</div>'
+                    f'<div class="t">{n} unit{"s" if n != 1 else ""} still below target</div>'
+                    f'<div class="chips">{chips}</div>'
+                    '<div class="s">Multiple choice, no time limit. Not counted toward your mastery: the Test is.</div>'
+                    '</div>', unsafe_allow_html=True)
+        if st.button("Start practice", key="start_practice_btn", type="primary"):
+            _begin_practice()
+
+
+def _feedback_line(s: dict) -> str:
+    if not s.get("kept"):
+        return "Saved before feedback existed · score only"
+    if not s.get("mistakes"):
+        return "No mistakes"
+    line = f"Feedback on {s.get('with_feedback', 0)} of {s['mistakes']} mistake{'s' if s['mistakes'] != 1 else ''}"
+    return line + (" · pattern ready" if s.get("has_pattern") else "")
+
+
+def _render_session_list(sessions: list, selected: str):
+    with st.container(key="gm_ph_list"):
+        st.markdown('<div class="gm-ph-lh"><h2>Your practice sessions</h2><span>Feedback is kept with each session</span></div>',
+                    unsafe_allow_html=True)
+        for i, s in enumerate(sessions):
+            on = _session_key(s) == selected
+            units = "".join(f"<span>{escape(u)}</span>" for u in s.get("units") or [])
+            with st.container(key=f"gm_ph_s_{i}"):
+                st.markdown(f'<div class="gm-ph-s{" on" if on else ""}{"" if s.get("kept") else " old"}">'
+                            f'<div class="top"><b>{escape(_when(s.get("completed_at")))}</b>'
+                            f'<em>{s.get("correct_answers", 0)} / {s.get("total_questions", 0)}</em></div>'
+                            f'<div class="u">{units}</div><div class="f">{escape(_feedback_line(s))}</div></div>',
+                            unsafe_allow_html=True)
+                if st.button(f"Show the session of {_when(s.get('completed_at'))}", key=f"gm_ph_pick_{i}"):
+                    st.session_state.ph_selected = _session_key(s)
+                    st.rerun()
+
+
+def _session_detail(session_id: str) -> dict:
+    cache = st.session_state.setdefault("ph_detail", {})
+    if session_id not in cache:
+        cache[session_id] = get_practice_session(session_id)
+    return cache[session_id]
+
+
+def _open_full_results(detail: dict, s: dict):
+    session_id = detail.get("feedback_session") or s.get("session_id")
+    if detail.get("pattern") and detail["pattern"].get("text"):
+        st.session_state.setdefault("pf_pattern", {})[session_id] = detail["pattern"]
+    st.session_state.practice_result = dict(detail, from_history=True, completed_at=s.get("completed_at"))
+    st.session_state.practice_started = True
+    st.session_state.practice_completed = True
+    st.session_state.ph_detail = {}  # feedback written on the results page shows next time
+    st.rerun()
+
+
+def _status_chip(m: dict) -> str:
+    if m.get("recall") or (m.get("feedback") or {}).get("kind") == "recall":
+        return '<span class="st recall">Hint · recall</span>'
+    if m.get("feedback"):
+        return '<span class="st ok">Feedback ready</span>'
+    return '<span class="st none">No feedback yet</span>'
+
+
+def _render_session_panel(s: dict):
+    levels = s.get("levels") or {}
+    detail = _session_detail(s["session_id"]) if s.get("kept") else {}
+    goal = {g.get("short"): g.get("target") for g in (detail.get("goal") or {}).values()}
+
+    def reached(short, level):
+        target = goal.get(short)
+        try:
+            return bool(target) and int(level[1:]) >= int(target[1:])
+        except (TypeError, ValueError, IndexError):
+            return False
+
+    parts = [f"{u} reached target" if reached(u, lv) else f"{u} now {lv}" for u, lv in levels.items() if lv]
+    n_units = len(s.get("units") or [])
+    summary = (f"{s.get('total_questions', 0)} questions in {n_units} unit{'s' if n_units != 1 else ''}"
+               + (" · " + ", ".join(parts) if parts else ""))
+    with st.container(key="gm_ph_sel"):
+        with st.container(key="gm_ph_selhead"):
+            st.markdown(f'<div class="gm-ph-sh"><div class="k">Practice session</div>'
+                        f'<h2>{escape(_when(s.get("completed_at")))}</h2><div class="s">{escape(summary)}</div></div>',
+                        unsafe_allow_html=True)
+            if s.get("kept") and detail.get("success"):
+                if st.button("Open full results", key="gm_ph_open", type="primary"):
+                    _open_full_results(detail, s)
+        if not s.get("kept"):
+            st.markdown('<div class="gm-ph-old">This session is from before feedback was kept, so only its score and '
+                        'levels are stored.</div>', unsafe_allow_html=True)
+            return
+        if not detail.get("success"):
+            st.warning(detail.get("error") or "Could not load this session.")
+            return
+        mistakes = detail.get("mistakes") or []
+        pattern = (detail.get("pattern") or {}).get("text")
+        if pattern:
+            st.markdown(f'<div class="gm-ph-pat"><b>What your mistakes had in common</b><span lang="id">{escape(pattern)}'
+                        '</span></div>', unsafe_allow_html=True)
+        if not mistakes:
+            st.markdown('<div class="gm-ph-none"><b>No wrong answers.</b> Every question you answered in this session '
+                        'was right.</div>', unsafe_allow_html=True)
+            return
+        rows = "".join(
+            f'<div class="m"><span class="n">Q{m.get("number")}</span>'
+            f'<span class="x" lang="id">{escape(" ".join((m.get("question_text") or "").split()))}</span>'
+            f'<span class="meta">{escape(m.get("unit_short") or "")} · {escape(m.get("bloom") or "")}</span>'
+            f'{_status_chip(m)}</div>' for m in mistakes)
+        missing = sum(1 for m in mistakes if not m.get("feedback"))
+        foot = ("Open full results to read the saved feedback."
+                if not missing else
+                f"Open full results to read the saved feedback or get it for the other {missing}: written by the "
+                "AI in about 20 seconds each, then kept with this session.")
+        st.markdown(f'<div class="gm-ph-mh">Mistakes</div><div class="gm-ph-ms">{rows}</div>'
+                    f'<div class="gm-ph-foot">{escape(foot)}</div>', unsafe_allow_html=True)
+
+
 def _render_practice_start():
     """
-    Render practice start screen. Always visible - eligibility (see
-    utils/gating.py) only disables the Start button below, with an inline
-    message explaining why; the page and sidebar menu are never hidden.
+    Practice start page: the units the next session covers (with the Start
+    button), then every past session with what was kept of it - the score,
+    the units, the pattern across its mistakes and the feedback on each.
+    "Open full results" reopens a kept session in the results page.
 
-    Practice is enabled for the rest of the user's lifetime once their
-    one-time Test is done (see utils/gating.py - a Test can never be
-    retaken), so the only real "not eligible yet" case left is before
-    that Test. The "nothing left to practice right now" case (every unit
-    Mastered) is handled by the Start button's own click response (see
-    PracticeService._no_questions_response), not a pre-click gate here.
+    Always visible - before the Pre-Test the Start button becomes "Go to
+    Test" (Practice works on the units the Pre-Test found below target).
     """
     gating = get_learning_gating()
+    history = get_practice_history() if gating["practice_enabled"] else {"sessions": [], "next": []}
+    sessions = history.get("sessions") or []
 
-    st.markdown("#### 📝 Start Practice")
+    st.markdown('<div class="gm-ph-page"></div>', unsafe_allow_html=True)
+    _render_next_card(gating, history.get("next") or [])
 
-    if not gating["practice_enabled"]:
-        st.warning("⚠️ Practice unlocks after you complete your Placement Test.")
-
-    col1, col2 = st.columns(2)
-
-    with col1:
-        st.markdown("""
-        ##### Practice Information
-        - **Question source:** Recommended for your weakest units
-        - **Question Types:** Multiple Choice
-        - **Time Limit:** No time limit
-        - **Scoring:** Not counted toward your mastery status
-        """)
-
-    with col2:
-        st.info("""
-        ✅ **Tips for Success**
-        - Practice targets units still Remedial after your latest Practice
-          results (or your Test, before your first Practice session)
-        - Read each question carefully
-        - Practice can be repeated as many times as you like - your Test
-          result stays as your one-time baseline
-        """)
-
-    st.divider()
-
-    if st.button(
-        "Start Practice", use_container_width=True, type="primary",
-        key="start_practice_btn", disabled=not gating["practice_enabled"],
-    ):
-        result = start_practice()
-
-        if result.get("success"):
-            st.session_state.practice_session_id = result.get("session_id")
-            st.session_state.practice_current_question = 0
-            st.session_state.practice_started = True
-            st.session_state.practice_completed = False           
-            st.rerun()
-        else:
-            st.error(result.get("error", "No practice questions recommended right now."))
-
-    if not gating["practice_enabled"]:
-        if st.button("Go to Test", use_container_width=True, key="practice_disabled_go_test"):
-            st.session_state.current_page = "test"
-            st.rerun()
+    if not sessions:
+        if gating["practice_enabled"]:
+            st.markdown('<div class="gm-ph-empty">Your practice sessions will be listed here, each with its score, '
+                        'what your mistakes had in common and the feedback on each one.</div>', unsafe_allow_html=True)
+        return
+    keys = [_session_key(s) for s in sessions]
+    selected = st.session_state.get("ph_selected")
+    if selected not in keys:
+        selected = keys[0]
+    left, right = st.columns([1, 1.75], gap="medium")
+    with left:
+        _render_session_list(sessions, selected)
+    with right:
+        _render_session_panel(sessions[keys.index(selected)])
 
 
 def _render_practice_progress():
@@ -380,130 +508,23 @@ def _render_practice_progress():
         )
 
 
+def _reset_practice(page=None):
+    """Leave the results: clear the finished session; page=None starts a new practice."""
+    st.session_state.practice_started = False
+    st.session_state.practice_current_question = 0
+    st.session_state.practice_session_id = None
+    st.session_state.practice_completed = False
+    st.session_state.practice_result = None
+    st.session_state.practice_show_review = False
+    st.session_state.practice_question_status = {}
+    st.session_state.practice_question_answers = {}
+    st.session_state.practice_view_index = None
+    st.session_state.ph_detail = {}  # the history panel reloads, with any feedback written on the results page
+    if page:
+        st.session_state.current_page = page
+    st.rerun()
+
+
 def _render_practice_results():
-    """
-    Render practice results. The Review Practice section (per-question
-    review + per-unit inferred Knowledge Level) is NOT shown automatically -
-    it's opened on demand via the "View Practice Review" button, so the
-    results screen stays focused on the score summary by default.
-    """
-    result_data = st.session_state.practice_result or {}
-
-    st.subheader("Practice Complete!")
-
-    with st.container(border=True):
-        col1, col2, col3 = st.columns(3)
-
-        total_questions = result_data.get("total_questions", 0)
-        correct_answers = result_data.get("correct_answers", 0)
-        max_score = result_data.get("max_possible_score", 1)
-        total_score = result_data.get("total_score", 0)
-
-        with col1:
-            score_percentage = (total_score / max_score * 100) if max_score > 0 else 0
-            st.metric(
-                "Score",
-                f"{score_percentage:.1f}%",
-                delta=f"{correct_answers}/{total_questions}"
-            )
-
-        with col2:
-            st.metric("Total Points", f"{total_score}")
-
-        with col3:
-            st.metric("Max Possible", f"{max_score}")
-
-        st.success("Nice work! Keep practicing to strengthen these units, then try a Test when you're ready.")
-
-    st.markdown("")
-    col1, col2, col3, col4 = st.columns(4)
-
-    with col1:
-        if st.button("Practice Again", use_container_width=True, type="primary"):
-            st.session_state.practice_started = False
-            st.session_state.practice_current_question = 0
-            st.session_state.practice_session_id = None
-            st.session_state.practice_completed = False
-            st.session_state.practice_result = None
-            st.session_state.practice_show_review = False
-            st.session_state.practice_question_status = {}
-            st.session_state.practice_question_answers = {}
-            st.session_state.practice_view_index = None
-            st.rerun()
-
-    with col2:
-        review_label = "📋 Hide Practice Review" if st.session_state.practice_show_review else "View Practice Review"
-        if st.button(review_label, use_container_width=True):
-            st.session_state.practice_show_review = not st.session_state.practice_show_review
-            st.rerun()
-
-    with col3:
-        if st.button("Back to Learning Path", use_container_width=True):
-            st.session_state.practice_started = False
-            st.session_state.practice_current_question = 0
-            st.session_state.practice_session_id = None
-            st.session_state.practice_completed = False
-            st.session_state.practice_result = None
-            st.session_state.practice_show_review = False
-            st.session_state.practice_question_status = {}
-            st.session_state.practice_question_answers = {}
-            st.session_state.practice_view_index = None
-            st.session_state.current_page = "learning_path"
-            st.rerun()
-
-    with col4:
-        if st.button("Exit Exam", use_container_width=True):
-            st.session_state.practice_started = False
-            st.session_state.practice_current_question = 0
-            st.session_state.practice_session_id = None
-            st.session_state.practice_completed = False
-            st.session_state.practice_result = None
-            st.session_state.practice_show_review = False
-            st.session_state.practice_question_status = {}
-            st.session_state.practice_question_answers = {}
-            st.session_state.practice_view_index = None
-            st.session_state.current_page = "data_analytics"
-            st.rerun()
-
-    if st.session_state.practice_show_review:
-        _render_practice_review(result_data)
-
-
-def _render_practice_review(result_data: dict):
-    """
-    Review Practice: each unit's inferred Knowledge Level this session
-    (Manual or DBN, per the user's inference_method - see
-    PracticeService._save_practice_attempt), then the per-question detail
-    table (Question No. / Unit / Question Knowledge Level / User Answer /
-    Result). Units are displayed with their full code (e.g.
-    "J.620100.005.02") for consistency with the rest of the app.
-    """
-    code_map = _get_code_map()
-
-    with st.container(border=True):
-        st.markdown("#### 📋 Review Practice")
-
-        unit_mastery = result_data.get("unit_mastery", {})
-        if unit_mastery:
-            st.markdown("###### Inferred Knowledge Level per Unit")
-            level_df = pd.DataFrame([
-                {"Unit": code_map.get(unit_code, unit_code), "Inferred Knowledge Level": level or "-"}
-                for unit_code, level in unit_mastery.items()
-            ])
-            st.dataframe(level_df, use_container_width=True, hide_index=True)
-            st.markdown("")
-
-        review = result_data.get("review", [])
-        if review:
-            st.markdown("###### Question Review")
-            review_df = pd.DataFrame([
-                {
-                    "Question No.": r["question_number"],
-                    "Unit": code_map.get(r["unit_code"], r["unit_code"]),
-                    "Question Knowledge Level": r["bloom_level"],
-                    "User Answer": r["user_answer"],
-                    "Result": "✅ Correct" if r["is_correct"] else "❌ Wrong",
-                }
-                for r in review
-            ])
-            st.dataframe(review_df, use_container_width=True, hide_index=True)
+    """Results with feedback on each mistake (components/practice_results.py)."""
+    render_practice_results(st.session_state.practice_result or {}, _reset_practice)

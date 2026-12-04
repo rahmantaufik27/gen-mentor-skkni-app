@@ -12,6 +12,7 @@ category is one of 'question' | 'key_points'.
 
 from flask import Blueprint, request, jsonify
 from controllers.free_notes_controller import FreeNotesController
+from services.learner_auth import current_user_id
 
 free_notes_bp = Blueprint("free_notes", __name__, url_prefix="/api/free-notes")
 
@@ -21,7 +22,7 @@ def init_free_notes_routes(app, controller: FreeNotesController):
 
     @free_notes_bp.route("", methods=["GET"])
     def list_notes():
-        user_id = request.args.get("user_id")
+        user_id = current_user_id()
         category = request.args.get("category")
         if not user_id:
             return jsonify({"success": False, "error": "User ID required"}), 400
@@ -31,7 +32,7 @@ def init_free_notes_routes(app, controller: FreeNotesController):
     @free_notes_bp.route("", methods=["POST"])
     def create_note():
         data = request.get_json() or {}
-        user_id = data.get("user_id")
+        user_id = current_user_id()
         category = data.get("category")
         content_html = data.get("content_html")
         if not user_id or not category:
@@ -42,7 +43,7 @@ def init_free_notes_routes(app, controller: FreeNotesController):
     @free_notes_bp.route("", methods=["PUT"])
     def update_note():
         data = request.get_json() or {}
-        user_id = data.get("user_id")
+        user_id = current_user_id()
         note_id = data.get("note_id")
         content_html = data.get("content_html")
         if not user_id or not note_id:
@@ -53,7 +54,7 @@ def init_free_notes_routes(app, controller: FreeNotesController):
     @free_notes_bp.route("", methods=["DELETE"])
     def delete_note():
         data = request.get_json() or {}
-        user_id = data.get("user_id")
+        user_id = current_user_id()
         note_id = data.get("note_id")
         if not user_id or not note_id:
             return jsonify({"success": False, "error": "user_id and note_id are required"}), 400

@@ -11,6 +11,7 @@ own config.
 
 import streamlit as st
 from utils.state import initialize_session_state
+from utils.auth_guard import clear_login_state
 from utils.theme import inject_theme
 
 # ============================================================================
@@ -23,7 +24,7 @@ initialize_session_state()
 # ============================================================================
 st.set_page_config(
     page_title="GAMASKILL",
-    page_icon=":books:",
+    page_icon="assets/brand/favicon.png",
     layout="wide",
     initial_sidebar_state="expanded"  # Real left nav sidebar (custom content, not Streamlit's auto page list)
 )
@@ -38,6 +39,12 @@ inject_theme()
 # AUTHENTICATION CHECK - CONDITIONAL NAVIGATION
 # ============================================================================
 is_logged_in = st.session_state.get("logged_in", False)
+if is_logged_in and not st.session_state.get("auth_token"):
+    # Signed in before API tokens existed: the backend would refuse every
+    # call, so ask for a fresh sign-in instead of showing a broken page.
+    clear_login_state()
+    st.session_state.login_error = "Please sign in again."
+    st.switch_page("pages/login.py")
 
 if is_logged_in and st.query_params.get("material_id"):
     st.session_state.current_page = "material_detail"

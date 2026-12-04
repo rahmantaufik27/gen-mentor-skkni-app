@@ -143,7 +143,7 @@ class MasteryService:
         # Unset/unrecognized preference - fall back to the default strategy.
         return self.inference_strategy
 
-    def compute_and_save_unit_mastery(self, attempt_id: str, user_id: str) -> List[Dict]:
+    def compute_and_save_unit_mastery(self, attempt_id: str, user_id: str, only_tested: bool = False) -> List[Dict]:
         """
         Derive each unit's mastery level from quiz_attempt_details for this
         attempt, compare against knowledge_target.json, and persist one
@@ -167,6 +167,8 @@ class MasteryService:
 
         results = []
         for unit_code, target_level in self.targets.items():
+            if only_tested and unit_code not in by_unit:
+                continue  # a re-evaluation tests some units only; the others keep their earlier result
             bloom_correctness = by_unit.get(unit_code, {})
             # Fresh per-unit instance (see new_instance_for_unit) - required
             # for DBN so each unit runs its own isolated DBN; a no-op for
@@ -247,16 +249,18 @@ class MasteryService:
         )
         total_attempts = total_attempts_rows[0][0] if total_attempts_rows else 0
 
+        # Each unit's current result is the one from the latest completed evaluation that tested it:
+        # a re-evaluation tests only the units still below target, and the others keep their result.
         unit_rows_by_code: Dict[str, Dict] = {}
         if latest_attempt:
-            attempt_id = latest_attempt[0]
             mastery_rows = execute_query(
                 """
-                SELECT unit_code, unit_score, unit_mastery_level, mastery_status
-                FROM user_mastery_level
-                WHERE attempt_id = %s
+                SELECT DISTINCT ON (m.unit_code) m.unit_code, m.unit_score, m.unit_mastery_level, m.mastery_status
+                FROM user_mastery_level m JOIN quiz_attempts a ON a.id = m.attempt_id
+                WHERE a.user_id = %s AND a.completed_at IS NOT NULL
+                ORDER BY m.unit_code, a.completed_at DESC
                 """,
-                (attempt_id,),
+                (user_id,),
                 fetch=True
             ) or []
             for unit_code, unit_score, unit_mastery_level, mastery_status in mastery_rows:
@@ -286,7 +290,8 @@ class MasteryService:
                     "mastery_status": REMEDIAL
                 })
 
-        current_status = "PASS" if (latest_attempt and latest_attempt[2]) else "FAIL"
+        current_status = "PASS" if (latest_attempt and units and all(
+            u["mastery_status"] == MASTERED for u in units)) else "FAIL"
 
         # Adaptive set for the Practice Analytics dashboard's "Currently
         # Recommended" (also the shared basis for get_effective_remedial_units()
@@ -305,14 +310,23 @@ class MasteryService:
         # cleared (no effective_remedial_units left) - see QuizService and
         # utils/gating.py, which both read these flags rather than
         # re-deriving the rule.
+        # After the Post-Test, a unit still below target goes back to Practice; once Practice brings
+        # every such unit to target, a re-evaluation of just those units opens. The cycle repeats until
+        # no gap is left (the model's iterative learning and feedback loop).
         completed_stages = self._completed_test_stages(user_id)
         pre_test_completed = "pre" in completed_stages
         post_test_completed = "post" in completed_stages
         post_test_available = pre_test_completed and not post_test_completed and not effective_remedial_units
+        gap_units = sorted(test_remedial_units) if latest_attempt else []
+        reeval_available = post_test_completed and bool(gap_units) and not effective_remedial_units
+        training_complete = post_test_completed and not gap_units
+        rounds_done = self._evaluation_rounds_done(user_id)
         if not pre_test_completed:
             next_test_stage = "pre"
         elif post_test_available:
             next_test_stage = "post"
+        elif reeval_available:
+            next_test_stage = "reeval"
         else:
             next_test_stage = None
 
@@ -327,8 +341,80 @@ class MasteryService:
             "pre_test_completed": pre_test_completed,
             "post_test_completed": post_test_completed,
             "post_test_available": post_test_available,
+            "reeval_available": reeval_available,
+            "training_complete": training_complete,
+            "gap_units": gap_units,
+            "next_eval_round": rounds_done + 1 if next_test_stage in ("post", "reeval") else None,
             "next_test_stage": next_test_stage,
         }
+
+    def _evaluation_rounds_done(self, user_id: str) -> int:
+        """Completed evaluations after the Pre-Test (the Post-Test is round 1)."""
+        rows = execute_query(
+            """SELECT COUNT(*) FROM quiz_attempts
+               WHERE user_id = %s AND completed_at IS NOT NULL AND test_stage IN ('post', 'reeval')""",
+            (user_id,), fetch=True) or [(0,)]
+        return int(rows[0][0] or 0)
+
+    def get_evaluation_journey(self, user_id: str) -> Dict:
+        """Every completed evaluation in order (Pre-Test, Post-Test, re-evaluations) with the level of
+        each unit it tested, the current state of each unit, and what comes next. Backs the Test page."""
+        try:
+            summary = self.get_user_mastery_summary(user_id)
+            attempts = execute_query(
+                """SELECT id, test_stage, eval_round, completed_at FROM quiz_attempts
+                   WHERE user_id = %s AND completed_at IS NOT NULL ORDER BY completed_at""",
+                (user_id,), fetch=True) or []
+            evaluations = []
+            for attempt_id, stage, eval_round, done_at in attempts:
+                rows = execute_query(
+                    "SELECT unit_code, unit_mastery_level, mastery_status FROM user_mastery_level WHERE attempt_id = %s",
+                    (attempt_id,), fetch=True) or []
+                units = {u: {"level": lv, "status": _normalize_status(st)} for u, lv, st in rows}
+                evaluations.append({
+                    "stage": stage or "pre", "round": eval_round, "date": done_at.isoformat() if done_at else None,
+                    "units": units, "at_target": sum(1 for v in units.values() if v["status"] == MASTERED),
+                })
+            practice_mastered = self.get_practice_mastered_units_since_last_test(user_id)
+            practice_levels = self.practice_levels_since_last_test(user_id)
+            from services import skkni_context as ctx
+            names = {ctx.truncated(x["code"]): x for x in ctx.units()}
+            current = []
+            for u in summary.get("units", []):
+                code = u["unit_code"]
+                meta = names.get(code) or {}
+                current.append(dict(u, practice_level=practice_levels.get(code),
+                                    practice_reached=code in practice_mastered,
+                                    short=meta.get("short") or code.split(".")[-1], name=meta.get("name") or code))
+            return {"success": True, "evaluations": evaluations, "units": current, "record": self._learning_record(user_id),
+                    "gap_units": summary.get("gap_units", []),
+                    "next_test_stage": summary.get("next_test_stage"),
+                    "next_eval_round": summary.get("next_eval_round"),
+                    "training_complete": summary.get("training_complete", False),
+                    "effective_remedial_units": summary.get("effective_remedial_units", [])}
+        except Exception as e:
+            return {"success": False, "error": f"Failed to load the evaluation journey: {str(e)}"}
+
+    @staticmethod
+    def _learning_record(user_id: str) -> Dict:
+        """What the learner did between evaluations: practice sessions, Notes cues (and how many were
+        known in self-test), reflections, and average confidence in the first and latest reflection."""
+        def count(sql):
+            rows = execute_query(sql, (user_id,), fetch=True) or [[0, 0]]
+            return rows[0]
+        practice = count("SELECT COUNT(*) FROM practice_attempts WHERE user_id = %s")[0]
+        cues, known = count("SELECT COUNT(*), COUNT(*) FILTER (WHERE last_result = 'knew') FROM user_note_cards WHERE user_id = %s")
+        reflections = count("SELECT COUNT(DISTINCT entry_id) FROM user_reflections WHERE user_id = %s")[0]
+        averages = []
+        for (selected,) in execute_query(
+                """SELECT selected_options FROM user_reflections WHERE user_id = %s AND question_key = 'self_efficacy'
+                   ORDER BY created_at""", (user_id,), fetch=True) or []:
+            ratings = [int(x["rating"]) for x in (selected or []) if isinstance(x, dict) and "rating" in x]
+            if ratings:
+                averages.append(round(sum(ratings) / len(ratings), 1))
+        return {"practice_sessions": practice, "cues": cues, "cues_known": known, "reflections": reflections,
+                "confidence_first": averages[0] if averages else None,
+                "confidence_last": averages[-1] if averages else None}
 
     def _completed_test_stages(self, user_id: str) -> set:
         """Set of test_stage values ('pre'/'post') the user has a COMPLETED
@@ -427,6 +513,20 @@ class MasteryService:
             return {"success": True, "stages": stages}
         except Exception as e:
             return {"success": False, "error": f"Failed to load test analytics: {str(e)}"}
+
+    @staticmethod
+    def practice_levels_since_last_test(user_id: str) -> Dict[str, str]:
+        """{truncated unit_code: level} from each unit's latest Practice after the latest completed
+        Test (a unit not practised since then is left out)."""
+        rows = execute_query(
+            """SELECT DISTINCT ON (pau.unit_code) pau.unit_code, pau.unit_mastery_level
+               FROM practice_attempt_units pau JOIN practice_attempts pa ON pa.id = pau.practice_attempt_id
+               WHERE pa.user_id = %s AND pa.completed_at > COALESCE(
+                   (SELECT MAX(completed_at) FROM quiz_attempts WHERE user_id = %s AND completed_at IS NOT NULL),
+                   '-infinity'::timestamp)
+               ORDER BY pau.unit_code, pa.completed_at DESC""",
+            (user_id, user_id), fetch=True) or []
+        return {unit_code: level for unit_code, level in rows}
 
     def get_practice_mastered_units_since_last_test(self, user_id: str) -> set:
         """

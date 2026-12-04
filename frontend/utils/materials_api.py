@@ -5,7 +5,7 @@ Thin httpx wrappers around the backend's /api/materials/* endpoints, matching
 the {"success": bool, ...}-never-raises convention used by utils/quiz_api.py.
 """
 
-import httpx
+from utils import api_http as httpx  # adds the learner API token
 import streamlit as st
 from config import backend_endpoint
 
@@ -153,5 +153,39 @@ def get_recommended_materials() -> dict:
             return response.json()
         else:
             return {"success": False, "error": f"Status code: {response.status_code}"}
+    except Exception as e:
+        return {"success": False, "error": str(e)}
+
+
+# -- "For you": a short part written per learner on top of a shared subtopic material
+# (backend/services/personal_material_service.py) --------------------------------------
+
+def get_subtopic_status(unit_code: str) -> dict:
+    """{"subtopics": [...] | None (nobody listed them yet), "base": [indices with material],
+    "mine": {"<index>": "ready" | "old"}} for the learner."""
+    try:
+        response = httpx.get(f"{backend_endpoint}api/materials/subtopic-status",
+                             params={"unit_code": unit_code}, timeout=30)
+        return response.json()
+    except Exception as e:
+        return {"success": False, "error": str(e)}
+
+
+def get_for_you(unit_code: str, subtopic_index: int) -> dict:
+    """{"for_you": {"content", "basis", "created_at", "stale"} | None}."""
+    try:
+        response = httpx.get(f"{backend_endpoint}api/materials/for-you",
+                             params={"unit_code": unit_code, "subtopic_index": subtopic_index}, timeout=30)
+        return response.json()
+    except Exception as e:
+        return {"success": False, "error": str(e)}
+
+
+def write_for_you(unit_code: str, subtopic_index: int) -> dict:
+    """Write (or rewrite) the learner's For you part (local LLM, about 15-25 s)."""
+    try:
+        response = httpx.post(f"{backend_endpoint}api/materials/for-you",
+                              json={"unit_code": unit_code, "subtopic_index": subtopic_index}, timeout=_GENERATE_TIMEOUT)
+        return response.json()
     except Exception as e:
         return {"success": False, "error": str(e)}

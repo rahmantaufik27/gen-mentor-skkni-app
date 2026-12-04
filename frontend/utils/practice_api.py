@@ -7,7 +7,7 @@ shape for UI/UX parity with Test. Every function returns a
 {"success": bool, ...} dict and never raises.
 """
 
-import httpx
+from utils import api_http as httpx  # adds the learner API token
 import streamlit as st
 from config import backend_endpoint
 
@@ -235,3 +235,66 @@ def get_read_material_ids() -> dict:
 def record_chatbot_attempt() -> dict:
     """Count that the user sent a chatbot prompt (see components/chatbot_widget.py)."""
     return record_activity(ACTIVITY_CHATBOT_PROMPT)
+
+
+# -- feedback after a session (backend/services/practice_feedback_service.py) --------
+# Written by the local LLM (about 10-20 s each), so these get a long timeout. The
+# correct option is never part of any response.
+
+_FEEDBACK_TIMEOUT = 600
+
+
+def _feedback_call(method: str, path: str) -> dict:
+    try:
+        response = getattr(httpx, method)(f"{backend_endpoint}api/practice/feedback/{path}", timeout=_FEEDBACK_TIMEOUT)
+        try:
+            body = response.json()
+        except Exception:
+            body = {}
+        if response.status_code == 200:
+            return body
+        return {"success": False, "error": body.get("error") or f"Status code: {response.status_code}"}
+    except httpx.TimeoutException:
+        return {"success": False, "error": "The AI took too long to answer. Please try again."}
+    except Exception as e:
+        return {"success": False, "error": str(e)}
+
+
+def get_practice_feedback(session_id: str) -> dict:
+    """A finished session's mistakes (with any saved feedback) and its pattern."""
+    return _feedback_call("get", session_id)
+
+
+def get_practice_pattern(session_id: str) -> dict:
+    """What the session's mistakes have in common: {"text", "kind": "ai"|"rule"|"none"}."""
+    return _feedback_call("post", f"{session_id}/pattern")
+
+
+def get_mistake_feedback(mistake_id: str) -> dict:
+    """Feedback on one wrong answer: {"feedback": {"kind", "suggests", "try"}}."""
+    return _feedback_call("post", f"item/{mistake_id}")
+
+
+# -- past sessions (backend/services/practice_feedback_service.py: history, session) --
+
+def get_practice_history() -> dict:
+    """{"sessions": [...newest first], "next": [units the next session covers]}; empty lists on failure."""
+    try:
+        response = httpx.get(f"{backend_endpoint}api/practice/history", timeout=30)
+        if response.status_code == 200:
+            return response.json()
+    except Exception:
+        pass
+    return {"success": False, "sessions": [], "next": []}
+
+
+def get_practice_session(session_id: str) -> dict:
+    """A past session's results (the /complete shape) with its mistakes, saved feedback and pattern."""
+    try:
+        response = httpx.get(f"{backend_endpoint}api/practice/history/{session_id}", timeout=30)
+        body = response.json()
+        if response.status_code == 200:
+            return body
+        return {"success": False, "error": body.get("error") or f"Status code: {response.status_code}"}
+    except Exception as e:
+        return {"success": False, "error": str(e)}

@@ -11,6 +11,7 @@ import os
 from flask import request, jsonify, session, send_from_directory
 from services.auth_service import AuthenticationService, EMAIL_NOT_VERIFIED_MESSAGE
 from services import account_email_service
+from services.learner_auth import current_user_id, issue_token
 from services.learning_path_stats_service import LearningPathStatsService, ACTIVITY_LOGIN
 
 # backend/storage/profile_photos/ - uploaded profile photos, one file per
@@ -138,6 +139,9 @@ class AuthController:
                 return jsonify({
                     "message": message,
                     "user": user_data,
+                    # Sent back as "Authorization: Bearer <token>" on every
+                    # learner API call (services/learner_auth.py).
+                    "token": issue_token(user_data["id"]),
                     "success": True
                 }), 200
             else:
@@ -246,7 +250,7 @@ class AuthController:
     def get_profile():
         """Get a user's full profile (identity fields, incl. profile_photo_path)."""
         try:
-            user_id = request.args.get("user_id")
+            user_id = current_user_id()
             if not user_id:
                 return jsonify({"success": False, "error": "user_id is required"}), 400
 
@@ -262,7 +266,7 @@ class AuthController:
         """Update a user's full_name (My Profile page)."""
         try:
             data = request.get_json() or {}
-            user_id = data.get("user_id")
+            user_id = current_user_id()
             full_name = data.get("full_name", "")
             if not user_id:
                 return jsonify({"success": False, "error": "user_id is required"}), 400
@@ -285,7 +289,7 @@ class AuthController:
         their chosen SKKNI target role/level (onboarding's "Choose Your Path" step)."""
         try:
             data = request.get_json() or {}
-            user_id = data.get("user_id")
+            user_id = current_user_id()
             if not user_id:
                 return jsonify({"success": False, "error": "user_id is required"}), 400
 
@@ -304,7 +308,7 @@ class AuthController:
         """Change a user's password (My Profile page)."""
         try:
             data = request.get_json() or {}
-            user_id = data.get("user_id")
+            user_id = current_user_id()
             current_password = data.get("current_password", "")
             new_password = data.get("new_password", "")
             if not user_id:
@@ -325,7 +329,7 @@ class AuthController:
         "user_id" field + "photo" file.
         """
         try:
-            user_id = request.form.get("user_id")
+            user_id = current_user_id()
             if not user_id:
                 return jsonify({"success": False, "error": "user_id is required"}), 400
 
@@ -336,6 +340,12 @@ class AuthController:
             ext = os.path.splitext(photo.filename)[1].lower()
             if ext not in _ALLOWED_PHOTO_EXTENSIONS:
                 return jsonify({"success": False, "error": "Only PNG/JPG images are supported"}), 400
+            head = photo.stream.read(8)
+            photo.stream.seek(0)
+            is_png = head.startswith(b"\x89PNG\r\n\x1a\n")
+            is_jpeg = head.startswith(b"\xff\xd8\xff")
+            if not (is_png or is_jpeg) or (is_png and ext != ".png") or (is_jpeg and ext == ".png"):
+                return jsonify({"success": False, "error": "That file isn't a PNG or JPG image."}), 400
 
             os.makedirs(_PHOTO_STORAGE_DIR, exist_ok=True)
 
@@ -357,6 +367,26 @@ class AuthController:
             return jsonify({"success": False, "error": message}), 400
         except Exception as e:
             return jsonify({"success": False, "error": f"Error uploading photo: {str(e)}"}), 500
+
+    @staticmethod
+    def delete_profile_photo():
+        """Remove the signed-in learner's profile photo (file and pointer);
+        the avatar falls back to their initials."""
+        try:
+            user_id = current_user_id()
+            if not user_id:
+                return jsonify({"success": False, "error": "user_id is required"}), 400
+            for existing in glob.glob(os.path.join(_PHOTO_STORAGE_DIR, f"{user_id}.*")):
+                try:
+                    os.remove(existing)
+                except OSError:
+                    pass
+            success, message = AuthenticationService.update_profile_photo_path(user_id, None)
+            if success:
+                return jsonify({"success": True, "message": "Profile photo removed"}), 200
+            return jsonify({"success": False, "error": message}), 400
+        except Exception as e:
+            return jsonify({"success": False, "error": f"Error removing photo: {str(e)}"}), 500
 
     @staticmethod
     def get_profile_photo(user_id: str):

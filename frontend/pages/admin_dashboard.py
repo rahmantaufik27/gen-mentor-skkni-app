@@ -17,7 +17,7 @@ from components.admin_shell import require_admin_authentication, render_admin_si
 from utils.admin_api import admin_logout
 from utils.theme import inject_theme
 
-st.set_page_config(page_title="Admin - GAMASKILL", page_icon="🛠️", layout="wide", initial_sidebar_state="expanded")
+st.set_page_config(page_title="Admin - GAMASKILL", page_icon="assets/brand/favicon.png", layout="wide", initial_sidebar_state="expanded")
 st.set_option("client.showSidebarNavigation", False)
 
 inject_theme()

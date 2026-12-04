@@ -13,6 +13,7 @@ assets/css/main.css) are still reused from utils/theme.py - that's just the
 shared design system, not learner logic.
 """
 
+from html import escape
 import streamlit as st
 
 from utils.theme import render_brand, avatar_initials
@@ -58,7 +59,7 @@ def render_admin_header(title: str) -> bool:
     left, right = st.columns([3, 2])
 
     with left:
-        st.markdown(f'<div class="gm-header-title">{title}</div>', unsafe_allow_html=True)
+        st.markdown(f'<div class="gm-header-title">{escape(title)}</div>', unsafe_allow_html=True)
 
     admin_email = st.session_state.get("admin_email", "")
     logout_clicked = False
@@ -70,7 +71,7 @@ def render_admin_header(title: str) -> bool:
                 <div class="gm-user-chip" style="justify-content:flex-end;">
                     <div class="gm-user-meta" style="text-align:right;">
                         <div class="gm-user-name">Admin</div>
-                        <div class="gm-user-role">{admin_email}</div>
+                        <div class="gm-user-role">{escape(admin_email or "")}</div>
                     </div>
                     <div class="gm-avatar">{avatar_initials("Admin")}</div>
                 </div>

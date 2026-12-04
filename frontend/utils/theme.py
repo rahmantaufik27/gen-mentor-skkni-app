@@ -4,7 +4,11 @@ CSS injection, and the reusable header/sidebar/avatar snippets so every
 page renders a consistent look instead of duplicating markup or CSS.
 """
 
+from html import escape
+
 import streamlit as st
+
+from utils.brand import logo_mark, wordmark
 
 # Brand palette - must stay in sync with the CSS variables in assets/css/main.css
 # Direction: sarjana.jteti.ugm.ac.id (gold/navy/teal, Montserrat) - see the
@@ -172,9 +176,9 @@ def render_brand(auth_style: bool = False):
     st.markdown(
         f"""
         <div class="{wrapper_class}">
-            <div class="gm-brand-mark">🎓</div>
+            <div class="gm-brand-mark">{logo_mark(48 if auth_style else 36, on_dark=not auth_style)}</div>
             <div class="gm-brand-text-wrap">
-                <div class="{name_class}">{BRAND_NAME}</div>
+                <div class="{name_class}">{wordmark(on_dark=not auth_style)}</div>
                 <div class="{tagline_class}">{BRAND_TAGLINE}</div>
             </div>
         </div>
@@ -183,7 +187,7 @@ def render_brand(auth_style: bool = False):
     )
 
 
-def render_sidebar_nav(active: str, submenus: dict = None):
+def render_sidebar_nav(active: str, submenus: dict = None, badges: dict = None):
     """
     Render the left navigation sidebar (brand + nav items), with optional
     nested submenu items shown indented under a NAV_ITEMS entry - e.g.
@@ -215,6 +219,24 @@ def render_sidebar_nav(active: str, submenus: dict = None):
             always visible, generic enough for any future nav item to gain
             a submenu (nested or flat) the same way.
     """
+    # badges: {page key: number} - a small gold count after a submenu entry's
+    # label (e.g. Notes -> items waiting in the Inbox). Drawn with CSS so the
+    # button label itself (and its key) never changes.
+    for page_key, count in (badges or {}).items():
+        if count:
+            st.markdown(
+                f"<style>[class*='st-key-nav_child_'][class$='_{page_key}'] button p::after, "
+                f".st-key-nav_child_learning_path_{page_key} button p::after {{ content: '{int(count)}'; "
+                "display: inline-grid; place-items: center; min-width: 20px; height: 20px; padding: 0 6px; "
+                "margin-left: 8px; border-radius: 999px; background: #FFC600; color: #0B1C2E; font-size: 11.5px; "
+                "font-weight: 800; box-sizing: border-box; vertical-align: 1px; } "
+                # on the active (gold) entry the badge turns navy so it stays visible
+                f".st-key-nav_child_learning_path_{page_key} button[kind='primary'] p::after, "
+                f".st-key-nav_child_learning_path_{page_key} button[data-testid='stBaseButton-primary'] p::after "
+                "{ background: #0B1C2E; color: #FFC600; }</style>",
+                unsafe_allow_html=True,
+            )
+
     submenus = submenus or {}
 
     with st.sidebar:
@@ -298,11 +320,12 @@ def render_app_header(
     left, right = st.columns([3, 2])
 
     with left:
-        subtitle_html = f'<div class="gm-header-subtitle">{subtitle}</div>' if subtitle else ""
+        # names and emails are typed by learners: escape everything that goes into this HTML
+        subtitle_html = f'<div class="gm-header-subtitle">{escape(subtitle)}</div>' if subtitle else ""
         st.markdown(
             f"""
             <div>
-                <div class="gm-header-title">{title}</div>
+                <div class="gm-header-title">{escape(title)}</div>
                 {subtitle_html}
             </div>
             """,
@@ -313,9 +336,9 @@ def render_app_header(
     with right:
         if user_name:
             avatar_html = (
-                f"<img class='gm-avatar gm-avatar-img' src='{user_photo_url}'>"
+                f"<img class='gm-avatar gm-avatar-img' src='{escape(user_photo_url)}' alt=''>"
                 if user_photo_url else
-                f"<div class='gm-avatar'>{avatar_initials(user_name)}</div>"
+                f"<div class='gm-avatar'>{escape(avatar_initials(user_name))}</div>"
             )
             chip_col, btn_col = st.columns([3, 1])
             with chip_col:
@@ -323,8 +346,8 @@ def render_app_header(
                     f"""
                     <div class="gm-user-chip" style="justify-content:flex-end;">
                         <div class="gm-user-meta" style="text-align:right;">
-                            <div class="gm-user-name">{user_name}</div>
-                            <div class="gm-user-role">{user_email}</div>
+                            <div class="gm-user-name">{escape(user_name)}</div>
+                            <div class="gm-user-role">{escape(user_email or "")}</div>
                         </div>
                         {avatar_html}
                     </div>

@@ -14,6 +14,9 @@ import configparser
 import psycopg2
 from psycopg2 import Error
 from typing import Optional
+import logging
+
+_db_log = logging.getLogger("gamaskill.db")
 
 
 class DatabaseConfig:
@@ -162,6 +165,35 @@ def _return_connection_to_pool(connection) -> None:
     _pool_queue.put(connection)
 
 
+def _query_failed(e: Exception, query: str) -> Exception:
+    """Log the database's own message (it can quote the SQL and table names)
+    and return a generic error for callers, which often pass str(e) on to
+    the client."""
+    _db_log.error("Query failed: %s | %s", str(e).strip(), " ".join(str(query).split())[:300])
+    return Exception("A database error occurred. Please try again.")
+
+
+def execute_returning(query: str, params: tuple = None):
+    """For INSERT/UPDATE/DELETE ... RETURNING: fetch the returned rows and
+    commit in one call."""
+    connection = None
+    try:
+        connection = _get_connection_from_pool()
+        cursor = connection.cursor()
+        cursor.execute(query, params) if params else cursor.execute(query)
+        result = cursor.fetchall()
+        connection.commit()
+        cursor.close()
+        return result
+    except Error as e:
+        if connection:
+            connection.rollback()
+        raise _query_failed(e, query) from e
+    finally:
+        if connection:
+            _return_connection_to_pool(connection)
+
+
 def execute_query(query: str, params: tuple = None, fetch: bool = False):
     """
     Execute a database query with proper error handling.
@@ -193,6 +225,12 @@ def execute_query(query: str, params: tuple = None, fetch: bool = False):
 
         if fetch:
             result = cursor.fetchall()
+            # End the transaction before the connection goes back to the
+            # pool. Without this a pooled connection sat "idle in
+            # transaction" after every read, holding its table locks (an
+            # ALTER TABLE then waits forever) and leaving any write run
+            # through fetch=True (INSERT ... RETURNING) uncommitted.
+            connection.commit()
             cursor.close()
             return result
         else:
@@ -203,7 +241,7 @@ def execute_query(query: str, params: tuple = None, fetch: bool = False):
     except Error as e:
         if connection:
             connection.rollback()
-        raise Exception(f"Query execution failed: {str(e)}")
+        raise _query_failed(e, query) from e
     finally:
         if connection:
             _return_connection_to_pool(connection)

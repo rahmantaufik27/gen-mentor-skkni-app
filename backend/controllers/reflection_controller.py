@@ -11,31 +11,25 @@ from services.reflection_service import ReflectionService
 
 
 class ReflectionController:
-    """Controller for reflection questions + answers."""
+    """Controller for reflection questions + entries."""
 
     def __init__(self, reflection_service: ReflectionService):
         self.reflection_service = reflection_service
 
+    def _safe(self, fn, *args) -> Dict:
+        try:
+            return fn(*args)
+        except Exception as e:
+            return {"success": False, "error": str(e)}
+
     def get_questions(self) -> Dict:
-        try:
-            return self.reflection_service.get_questions()
-        except Exception as e:
-            return {"success": False, "error": str(e)}
+        return self._safe(self.reflection_service.get_questions)
 
-    def get_answers(self, user_id: str) -> Dict:
-        try:
-            return self.reflection_service.get_answers(user_id)
-        except Exception as e:
-            return {"success": False, "error": str(e)}
+    def list_entries(self, user_id: str) -> Dict:
+        return self._safe(self.reflection_service.list_entries, user_id)
 
-    def save_answer(self, user_id: str, question_key: str, answer_text: Optional[str] = None, answer_number: Optional[int] = None) -> Dict:
-        try:
-            return self.reflection_service.save_answer(user_id, question_key, answer_text, answer_number)
-        except Exception as e:
-            return {"success": False, "error": str(e)}
+    def save_entry(self, user_id: str, entry_id: Optional[str], unit_code: Optional[str], answers: Dict) -> Dict:
+        return self._safe(self.reflection_service.save_entry, user_id, entry_id, unit_code, answers)
 
-    def delete_answer(self, user_id: str, question_key: str) -> Dict:
-        try:
-            return self.reflection_service.delete_answer(user_id, question_key)
-        except Exception as e:
-            return {"success": False, "error": str(e)}
+    def set_followup(self, user_id: str, entry_id: str, status: str) -> Dict:
+        return self._safe(self.reflection_service.set_followup, user_id, entry_id, status)

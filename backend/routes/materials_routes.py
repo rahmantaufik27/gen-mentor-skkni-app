@@ -1,10 +1,18 @@
 """
 API routes for reading-materials endpoints - thin HTTP layer over
 MaterialsController. Mounted under /api/materials/*.
+
+"For you" (a short part written per learner on top of a shared subtopic material,
+services/personal_material_service.py):
+  GET  /api/materials/subtopic-status?unit_code=   cached subtopics, which have material, the learner's For you states
+  GET  /api/materials/for-you?unit_code=&subtopic_index=   the learner's saved For you (stale flag)
+  POST /api/materials/for-you {unit_code, subtopic_index}  write (or rewrite) it
 """
 
 from flask import Blueprint, request, jsonify
 from controllers.materials_controller import MaterialsController
+from services.learner_auth import current_user_id
+from services.personal_material_service import PersonalMaterialService
 
 materials_bp = Blueprint("materials", __name__, url_prefix="/api/materials")
 
@@ -28,7 +36,7 @@ def init_materials_routes(app, controller: MaterialsController):
     @materials_bp.route("/recommended", methods=["GET"])
     def get_recommended_materials():
         """Get materials recommended based on the user's mastery gaps"""
-        user_id = request.args.get("user_id")
+        user_id = current_user_id()
 
         if not user_id:
             return jsonify({"success": False, "error": "User ID required"}), 400
@@ -104,6 +112,41 @@ def init_materials_routes(app, controller: MaterialsController):
         )
         status_code = 200 if result.get("success") else 502
         return jsonify(result), status_code
+
+    personal = PersonalMaterialService(controller.materials_service)
+
+    def _unit_and_index(source):
+        unit_code = source.get("unit_code")
+        try:
+            index = int(source.get("subtopic_index"))
+        except (TypeError, ValueError):
+            index = None
+        return (unit_code.strip() if isinstance(unit_code, str) else ""), index
+
+    @materials_bp.route("/subtopic-status", methods=["GET"])
+    def subtopic_status():
+        """Cached subtopics of a unit, which have shared material, and this learner's For you states"""
+        unit_code, _ = _unit_and_index(request.args)
+        if not unit_code:
+            return jsonify({"success": False, "error": "Unit code required"}), 400
+        return jsonify(personal.status(current_user_id(), unit_code)), 200
+
+    @materials_bp.route("/for-you", methods=["GET"])
+    def get_for_you():
+        """This learner's saved For you part for one subtopic"""
+        unit_code, index = _unit_and_index(request.args)
+        if not unit_code or index is None:
+            return jsonify({"success": False, "error": "unit_code and subtopic_index required"}), 400
+        return jsonify(personal.get(current_user_id(), unit_code, index)), 200
+
+    @materials_bp.route("/for-you", methods=["POST"])
+    def write_for_you():
+        """Write (or rewrite) this learner's For you part for one subtopic (local LLM)"""
+        unit_code, index = _unit_and_index(request.get_json(silent=True) or {})
+        if not unit_code or index is None:
+            return jsonify({"success": False, "error": "unit_code and subtopic_index required"}), 400
+        result = personal.write(current_user_id(), unit_code, index)
+        return jsonify(result), 200 if result.get("success") else 400
 
     # Register blueprint
     app.register_blueprint(materials_bp)

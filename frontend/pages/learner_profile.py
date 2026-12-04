@@ -25,26 +25,26 @@ injection. This code is exec'd by main.py, so don't duplicate those calls.
 """
 
 import streamlit as st
-from utils.auth_guard import get_current_user
+from utils.auth_guard import clear_login_state, get_current_user
 from utils.theme import render_sidebar_nav, render_app_header
 from utils.gating import get_learning_gating
 from utils.profile_api import profile_photo_url
+from utils.notebook_api import inbox_count
 from components.mastery_dashboard import render_data_analytics, render_engagement
 from components.user_profile import render_profile_landing
 from components.learning_path import get_learning_path_submenu
 from components.chatbot_widget import render_chatbot_widget
 
 PAGE_TITLES = {
-    "profile": ("My Profile", "Your overview, plus your account, password, and photo"),
+    "profile": ("My Profile", "Where you are on your path, and your account"),
     "onboarding": ("Onboarding", "Revisit the welcome tour and your SKKNI career path"),
     "data_analytics": ("Data Analytics", "Your Test and Practice performance"),
-    "engagement": ("Engagement", "How consistently you're learning, and how you compare to peers"),
+    "engagement": ("Engagement", "How regularly you study, which steps of the learning cycle you use, and what to do next"),
     "learning_path": ("Learning Path", "Curated resources based on your quiz results"),
     "reading_materials": ("Reading Materials", "Materials recommended based on your mastery gaps"),
     "material_detail": ("Reading Material", "View the selected learning resource"),
-    "practice": ("Practice with Generative Questions", "Adaptive practice questions for your weakest units"),
-    "cue_questions": ("Cue Questions", "Saved question notes plus your own free-form question notes"),
-    "key_points": ("Key Points", "Saved material and chat notes plus your own free-form notes"),
+    "practice": ("Practice", "Generated practice questions for the units still below target, and your past sessions"),
+    "notes": ("Notes", "Your Cornell notebook: cues, notes and a summary for every unit"),
     "reflection_learning": ("Reflection Learning", "Turn today's learning into a concrete action plan"),
     "discussion": ("Discussion", "Ask and help each other out, unit by unit"),
     "test": ("Test", "Test your knowledge across all six units"),
@@ -57,6 +57,8 @@ PAGE_TITLES = {
 # ============================================================================
 if "current_page" not in st.session_state:
     st.session_state.current_page = "profile"
+if st.session_state.current_page in ("cue_questions", "key_points"):
+    st.session_state.current_page = "notes"
 
 # ============================================================================
 # TEST / PRACTICE ELIGIBILITY (see utils/gating.py) - the Test (the
@@ -72,13 +74,14 @@ gating = get_learning_gating()
 # session is active (from the moment it's started through its results
 # screen, until the learner clicks an Exit/navigation button that resets
 # *_started back to False), the sidebar nav is skipped entirely so nothing
-# else is reachable except that page's own "Exit Exam" button. Started
-# stays True across start -> progress -> results, which is exactly the
-# span this should cover.
+# else is reachable except that page's own "Exit Exam" button. For Test,
+# started stays True across start -> progress -> results. Practice results
+# are a normal page (sidebar, learning assistant): they link into Notes,
+# Reflection and the assistant (components/practice_results.py).
 # ============================================================================
 exam_fullscreen_active = (
     st.session_state.get("test_started", False)
-    or st.session_state.get("practice_started", False)
+    or (st.session_state.get("practice_started", False) and not st.session_state.get("practice_completed", False))
 )
 
 # ============================================================================
@@ -88,6 +91,7 @@ if not exam_fullscreen_active:
     render_sidebar_nav(
         active=st.session_state.current_page,
         submenus={"learning_path": get_learning_path_submenu()},
+        badges={"notes": inbox_count()},  # saved items waiting for a cue
     )
 
 # ============================================================================
@@ -96,21 +100,19 @@ if not exam_fullscreen_active:
 current_user = get_current_user()
 if st.session_state.current_page == "test" and gating["is_placement_test"]:
     title, subtitle = "Placement Test (Pre-Test)", "Your first Test assesses your starting knowledge across all six units"
-elif st.session_state.current_page == "test" and (gating.get("test_stage") == "post" or gating.get("post_test_completed")):
-    title, subtitle = "Post-Test", "A final Test across all six units to confirm the progress you made in Practice"
+elif st.session_state.current_page == "test":
+    title, subtitle = "Test", ("Evaluations until every unit reaches its target: the Post-Test, then a re-evaluation "
+                               "of any unit still below target")
 else:
     title, subtitle = PAGE_TITLES.get(st.session_state.current_page, PAGE_TITLES["profile"])
 
-user_photo_url = profile_photo_url(current_user["userId"]) if current_user.get("user_photo") else None
+user_photo_url = (profile_photo_url(current_user["userId"], st.session_state.get("user_photo_v"))
+                  if current_user.get("user_photo") else None)
 if render_app_header(
     title, subtitle, user_name=current_user.get("user_name") or "", user_email=current_user.get("user_email") or "",
     user_photo_url=user_photo_url,
 ):
-    st.session_state.logged_in = False
-    st.session_state.userId = None
-    st.session_state.user_name = None
-    st.session_state.user_email = None
-    st.session_state.user_photo = None
+    clear_login_state()
     st.success("✅ Logged out successfully!")
     st.rerun()
 
@@ -193,25 +195,15 @@ elif st.session_state.current_page == "practice":
     except Exception as e:
         st.error(f"Failed to load Practice page: {str(e)}")
 
-elif st.session_state.current_page == "cue_questions":
+elif st.session_state.current_page == "notes":
     # ====================================================================
-    # CUE QUESTIONS PAGE (Learning Path -> Cue Questions)
-    # ====================================================================
-    try:
-        with open("pages/cue_questions.py", "r", encoding="utf-8") as f:
-            exec(f.read())
-    except Exception as e:
-        st.error(f"Failed to load Cue Questions page: {str(e)}")
-
-elif st.session_state.current_page == "key_points":
-    # ====================================================================
-    # KEY POINTS PAGE (Learning Path -> Key Points)
+    # NOTES PAGE (Learning Path -> Notes): Cornell notebook
     # ====================================================================
     try:
-        with open("pages/key_points.py", "r", encoding="utf-8") as f:
+        with open("pages/notes.py", "r", encoding="utf-8") as f:
             exec(f.read())
     except Exception as e:
-        st.error(f"Failed to load Key Points page: {str(e)}")
+        st.error(f"Failed to load Notes page: {str(e)}")
 
 elif st.session_state.current_page == "reflection_learning":
     # ====================================================================

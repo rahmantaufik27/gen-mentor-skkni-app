@@ -24,6 +24,7 @@ from config.database import execute_query
 from config.mail import mail_enabled, send_email
 from services import account_email_service
 from services.mastery_service import MasteryService
+from services.materials_service import _PLAN_VERSION as PLAN_VERSION
 from services.neo4j_service import get_neo4j_service
 
 TEST_EMAIL_DOMAIN = "example.com"
@@ -35,8 +36,16 @@ STAGE_REGISTERED = "Registered only"
 STAGE_PRE = "Pre-Test done"
 STAGE_PRACTICE = "Practising"
 STAGE_POST = "Post-Test taken"
-STAGE_PASSED = "Post-Test passed"
-STAGES = [STAGE_REGISTERED, STAGE_PRE, STAGE_PRACTICE, STAGE_POST, STAGE_PASSED]
+STAGE_REEVAL = "Re-evaluating"
+STAGE_PASSED = "Training complete"
+STAGES = [STAGE_REGISTERED, STAGE_PRE, STAGE_PRACTICE, STAGE_POST, STAGE_REEVAL, STAGE_PASSED]
+
+
+def _eval_label(stage, eval_round=None) -> str:
+    """Pre-Test, Post-Test (round 1), Re-evaluation N (rounds 2+)."""
+    if stage == "reeval":
+        return f"Re-evaluation {eval_round}" if eval_round else "Re-evaluation"
+    return "Post-Test" if stage == "post" else "Pre-Test"
 
 
 def _rank(level) -> int:
@@ -95,9 +104,9 @@ class AdminConsoleService:
             """, fetch=True) or []
         attempts = execute_query(
             """
-            SELECT DISTINCT ON (user_id, test_stage) id, user_id, test_stage, completed_at, passed, score
+            SELECT id, user_id, test_stage, eval_round, completed_at, passed, score
             FROM quiz_attempts WHERE completed_at IS NOT NULL
-            ORDER BY user_id, test_stage, completed_at DESC
+            ORDER BY user_id, completed_at
             """, fetch=True) or []
         mastery = execute_query(
             "SELECT attempt_id, unit_code, unit_mastery_level, mastery_status FROM user_mastery_level", fetch=True) or []
@@ -115,12 +124,17 @@ class AdminConsoleService:
         mastery_by_attempt = defaultdict(dict)
         for attempt_id, unit_code, level, status in mastery:
             mastery_by_attempt[str(attempt_id)][unit_code] = (level, status)
-        tests = defaultdict(dict)
-        for attempt_id, user_id, stage, completed_at, passed, score in attempts:
-            tests[str(user_id)][stage or "pre"] = {
-                "attempt_id": str(attempt_id), "completed_at": completed_at, "passed": bool(passed),
+        tests = defaultdict(dict)    # user -> "pre" / "post": the latest attempt of that stage
+        evals = defaultdict(list)    # user -> every evaluation, oldest first (Pre-Test, Post-Test, re-evaluations)
+        for attempt_id, user_id, stage, eval_round, completed_at, passed, score in attempts:
+            entry = {
+                "attempt_id": str(attempt_id), "stage": stage or "pre", "round": eval_round,
+                "completed_at": completed_at, "passed": bool(passed),
                 "score": float(score or 0), "units": mastery_by_attempt.get(str(attempt_id), {}),
             }
+            evals[str(user_id)].append(entry)
+            if entry["stage"] in ("pre", "post"):
+                tests[str(user_id)][entry["stage"]] = entry
         practice_levels = defaultdict(dict)   # user -> unit -> (level, when), latest wins
         for user_id, completed_at, unit_code, level in practice:
             if unit_code:
@@ -133,12 +147,16 @@ class AdminConsoleService:
             uid = str(user_id)
             user_tests = tests.get(uid, {})
             pre, post = user_tests.get("pre"), user_tests.get("post")
-            latest_test = post or pre
+            user_evals = evals.get(uid, [])
+            latest_test = user_evals[-1] if user_evals else None
+            merged = {}  # each unit from the latest evaluation that tested it (a re-evaluation tests only some)
+            for e in user_evals:
+                merged.update(e["units"])
             n_sessions, last_practice = session_info.get(uid, (0, None))
             levels, at_target = {}, 0
             for unit in self.units():
                 short = unit["short"]
-                test_level, test_status = (latest_test["units"].get(short, (None, None)) if latest_test else (None, None))
+                test_level, test_status = merged.get(short, (None, None))
                 level, met = test_level, test_status == "Mastered"
                 prac = practice_levels.get(uid, {}).get(short)
                 if prac and latest_test and prac[1] and prac[1] >= latest_test["completed_at"]:
@@ -146,8 +164,11 @@ class AdminConsoleService:
                     met = met or _rank(prac[0]) >= _rank(unit["target"])
                 levels[unit["code"]] = {"level": level, "met": bool(met)}
                 at_target += 1 if met else 0
-            if post and post["passed"]:
+            official_all = bool(post) and all(merged.get(u["short"], (None, None))[1] == "Mastered" for u in self.units())
+            if official_all:
                 stage = STAGE_PASSED
+            elif any(e["stage"] == "reeval" for e in user_evals):
+                stage = STAGE_REEVAL
             elif post:
                 stage = STAGE_POST
             elif pre and n_sessions:
@@ -166,13 +187,13 @@ class AdminConsoleService:
                 "units_at_target": at_target if latest_test else None, "levels": levels if latest_test else {},
                 "practice_sessions": n_sessions, "last_practice": _iso(last_practice),
                 "last_active": _iso(last_seen), "days_since_active": (datetime.now() - last_seen).days,
-                "pre": user_tests.get("pre"), "post": user_tests.get("post"),
+                "pre": user_tests.get("pre"), "post": user_tests.get("post"), "evals": user_evals,
             })
         return learners
 
     @staticmethod
     def _public(learner: dict) -> dict:
-        return {k: v for k, v in learner.items() if k not in ("pre", "post")}
+        return {k: v for k, v in learner.items() if k not in ("pre", "post", "evals")}
 
     # ------------------------------------------------------------------
     # pages
@@ -226,15 +247,15 @@ class AdminConsoleService:
             raise ValueError("Learner not found")
 
         tests = []
-        for stage in ("pre", "post"):
-            attempt = learner[stage]
-            if not attempt:
-                continue
+        for attempt in learner["evals"]:
+            stage = attempt["stage"]
             total, correct = execute_query(
                 "SELECT COUNT(*), COALESCE(SUM(CASE WHEN is_correct THEN 1 ELSE 0 END), 0) "
                 "FROM quiz_attempt_details WHERE attempt_id = %s", (attempt["attempt_id"],), fetch=True)[0]
             tests.append({
-                "stage": stage, "completed_at": _iso(attempt["completed_at"]), "passed": attempt["passed"],
+                "stage": stage, "round": attempt["round"], "label": _eval_label(stage, attempt["round"]),
+                "when": attempt["completed_at"],
+                "completed_at": _iso(attempt["completed_at"]), "passed": attempt["passed"],
                 "score": attempt["score"], "total_questions": int(total), "correct_answers": int(correct),
                 "units": {self._full(short): {"level": level, "status": status}
                           for short, (level, status) in attempt["units"].items()},
@@ -252,25 +273,20 @@ class AdminConsoleService:
             pid = str(pid)
             if pid not in sessions:
                 order.append(pid)
-                sessions[pid] = {"number": len(order), "completed_at": _iso(when), "total_questions": total,
+                sessions[pid] = {"number": len(order), "when": when, "completed_at": _iso(when), "total_questions": total,
                                  "correct_answers": correct, "total_score": float(score or 0),
                                  "max_possible_score": float(max_score or 0), "units": {}}
             if unit_code:
                 sessions[pid]["units"][self._full(unit_code)] = level
 
-        # Per unit: Pre-Test level -> each Practice level in order -> Post-Test level
+        # Per unit, in time order: Pre-Test, each Practice session, Post-Test and any re-evaluation
         journey = []
         for unit in self.units():
-            steps = []
-            for test in tests:
-                if test["stage"] == "pre" and unit["code"] in test["units"]:
-                    steps.append({"label": "Pre-Test", "level": test["units"][unit["code"]]["level"]})
-            for pid in order:
-                if unit["code"] in sessions[pid]["units"]:
-                    steps.append({"label": f"Practice #{sessions[pid]['number']}", "level": sessions[pid]["units"][unit["code"]]})
-            for test in tests:
-                if test["stage"] == "post" and unit["code"] in test["units"]:
-                    steps.append({"label": "Post-Test", "level": test["units"][unit["code"]]["level"]})
+            events = [(t["when"], t["label"], t["units"][unit["code"]]["level"]) for t in tests if unit["code"] in t["units"]]
+            events += [(sessions[pid]["when"], f"Practice #{sessions[pid]['number']}", sessions[pid]["units"][unit["code"]])
+                       for pid in order if unit["code"] in sessions[pid]["units"]]
+            events.sort(key=lambda e: (e[0] is None, e[0] or datetime.min))
+            steps = [{"label": label, "level": level} for _, label, level in events]
             current = learner["levels"].get(unit["code"], {})
             journey.append({"code": unit["code"], "title": unit["title"], "target": unit["target"],
                             "level": current.get("level"), "met": current.get("met", False), "steps": steps})
@@ -291,8 +307,8 @@ class AdminConsoleService:
             return execute_query(f"SELECT COUNT(*) FROM {table} WHERE user_id = %s", (user_id,), fetch=True)[0][0]
 
         reflections = execute_query(
-            "SELECT question_key, answer_text, answer_number, updated_at FROM user_reflections "
-            "WHERE user_id::text = %s ORDER BY updated_at DESC", (user_id,), fetch=True) or []
+            "SELECT question_key, answer_text, answer_number, updated_at, unit_code, entry_id::text FROM user_reflections "
+            "WHERE user_id::text = %s AND question_key <> 'followup_status' ORDER BY created_at DESC, question_key", (user_id,), fetch=True) or []
         return {
             "learner": self._public(learner), "tests": tests,
             "practice_sessions": [sessions[pid] for pid in order], "journey": journey,
@@ -302,11 +318,12 @@ class AdminConsoleService:
             "material_views": [{"unit": unit, "views": n} for unit, n in material_views.most_common()],
             "counts": {
                 "notes": execute_query("SELECT COUNT(*) FROM user_notes WHERE user_id::text = %s", (user_id,), fetch=True)[0][0],
-                "free_notes": count("user_free_notes"), "discussion_posts": count("unit_discussion_posts"),
+                "note_cues": count("user_note_cards"), "discussion_posts": count("unit_discussion_posts"),
                 "reflections": len(reflections),
             },
-            "reflections": [{"question": key, "answer": text if text else number, "updated_at": _iso(at)}
-                            for key, text, number, at in reflections],
+            "reflections": [{"question": key, "answer": text if text else number, "updated_at": _iso(at),
+                             "unit_code": unit, "entry_id": entry}
+                            for key, text, number, at, unit, entry in reflections],
         }
 
     def engagement_view(self) -> dict:
@@ -316,10 +333,11 @@ class AdminConsoleService:
         counts["practice_session"] = execute_query(
             "SELECT COUNT(*) FROM practice_attempts WHERE completed_at >= %s", (since,), fetch=True)[0][0]
         counts["note_saved"] = execute_query(
-            "SELECT (SELECT COUNT(*) FROM user_notes WHERE created_at >= %s) + "
-            "(SELECT COUNT(*) FROM user_free_notes WHERE created_at >= %s)", (since, since), fetch=True)[0][0]
+            "SELECT COUNT(*) FROM user_notes WHERE created_at >= %s", (since,), fetch=True)[0][0]
+        # one per reflection (its answers share an entry_id), not one per answer
         counts["reflection"] = execute_query(
-            "SELECT COUNT(*) FROM user_reflections WHERE updated_at >= %s", (since,), fetch=True)[0][0]
+            "SELECT COUNT(DISTINCT COALESCE(entry_id::text, id::text)) FROM user_reflections "
+            "WHERE created_at >= %s AND question_key <> 'followup_status'", (since,), fetch=True)[0][0]
         views = Counter()
         for (meta,) in execute_query(
                 "SELECT metadata FROM user_activity WHERE activity_type = 'material_view' AND occurred_at >= %s",
@@ -350,7 +368,7 @@ class AdminConsoleService:
                 name, email = names.get(str(session.get("user_id")), ("Unknown", ""))
                 label = kind
                 if kind == "Test":
-                    label = "Post-Test" if session.get("test_stage") == "post" else "Pre-Test"
+                    label = _eval_label(session.get("test_stage"), session.get("eval_round"))
                 started = session.get("started_at")
                 sessions.append({
                     "session_id": session_id, "kind": kind, "exam": label, "learner": name, "email": email,
@@ -374,8 +392,8 @@ class AdminConsoleService:
             MATCH (cu:CompetencyUnit {kode: $kode})-[:HAS_ELEMENT]->(e:ElementCompetency)
             OPTIONAL MATCH (e)-[:HAS_PERFORMANCE_CRITERION]->(pc:PerformanceCriterion)
             OPTIONAL MATCH (pc)-[:ASSESSED_BY]->(q:EvaluationQuestion)
-            RETURN e.text AS element, pc.text AS criterion, count(DISTINCT q) AS questions
-            ORDER BY element, criterion
+            RETURN e.text AS element, e.nomor AS nomor, pc.text AS criterion, count(DISTINCT q) AS questions
+            ORDER BY nomor, element, criterion
             """, {"kode": unit_code}, purpose="admin_competency_map", database=_GRAPH_DB)
         elements = defaultdict(list)
         for row in rows:
@@ -405,10 +423,12 @@ class AdminConsoleService:
         materials = self.neo4j.get_all_materials()
         listed = {code: len(subtopics if isinstance(subtopics, list) else json.loads(subtopics))
                   for code, subtopics in execute_query(
-                      "SELECT unit_code, subtopics FROM generated_subtopic_lists", fetch=True) or []}
+                      "SELECT unit_code, subtopics FROM generated_subtopic_lists WHERE plan_version = %s",
+                      (PLAN_VERSION,), fetch=True) or []}
         lessons = execute_query(
             "SELECT unit_code, subtopic_index, subtopic_title, LENGTH(material), provider, created_at "
-            "FROM generated_subtopic_materials ORDER BY unit_code, subtopic_index", fetch=True) or []
+            "FROM generated_subtopic_materials WHERE plan_version = %s ORDER BY unit_code, subtopic_index",
+            (PLAN_VERSION,), fetch=True) or []
         views = Counter()
         for (meta,) in execute_query(
                 "SELECT metadata FROM user_activity WHERE activity_type = 'material_view'", fetch=True) or []:
@@ -641,14 +661,14 @@ class AdminConsoleService:
     # ------------------------------------------------------------------
     EXPORTS = {
         "test_attempts": ("Test attempts", "learner and test",
-                          "SELECT a.user_id, a.test_stage, a.score, a.passed, a.started_at, a.completed_at "
+                          "SELECT a.user_id, a.test_stage, a.eval_round, a.score, a.passed, a.started_at, a.completed_at "
                           "FROM quiz_attempts a WHERE a.completed_at IS NOT NULL ORDER BY a.completed_at"),
         "test_answers": ("Test answers", "learner, test and question",
-                         "SELECT a.user_id, a.test_stage, d.question_id, d.unit_code, d.bloom_level, "
+                         "SELECT a.user_id, a.test_stage, a.eval_round, d.question_id, d.unit_code, d.bloom_level, "
                          "d.selected_answer, d.correct_answer, d.is_correct FROM quiz_attempt_details d "
                          "JOIN quiz_attempts a ON a.id = d.attempt_id ORDER BY a.completed_at, d.question_id"),
         "unit_mastery": ("Unit mastery", "learner, test and unit",
-                         "SELECT m.user_id, a.test_stage, m.unit_code, m.unit_mastery_level, m.mastery_status, "
+                         "SELECT m.user_id, a.test_stage, a.eval_round, m.unit_code, m.unit_mastery_level, m.mastery_status, "
                          "m.unit_score FROM user_mastery_level m JOIN quiz_attempts a ON a.id = m.attempt_id "
                          "ORDER BY a.completed_at, m.unit_code"),
         "practice_sessions": ("Practice sessions", "learner, session and unit",
@@ -658,16 +678,16 @@ class AdminConsoleService:
         "activity_log": ("Activity log", "event",
                          "SELECT user_id, activity_type, metadata::text, occurred_at FROM user_activity ORDER BY occurred_at"),
         "reflections": ("Reflections", "learner and reflection answer",
-                        "SELECT user_id, question_key, answer_text, answer_number, updated_at FROM user_reflections "
-                        "ORDER BY updated_at"),
+                        "SELECT user_id, entry_id::text, unit_code, question_key, answer_text, answer_number, updated_at FROM user_reflections "
+                        "ORDER BY created_at, entry_id, question_key"),
     }
     _EXPORT_HEADERS = {
-        "test_attempts": ["test_stage", "score", "passed", "started_at", "completed_at"],
-        "test_answers": ["test_stage", "question_id", "unit_code", "bloom_level", "selected_answer", "correct_answer", "is_correct"],
-        "unit_mastery": ["test_stage", "unit_code", "unit_mastery_level", "mastery_status", "unit_score"],
+        "test_attempts": ["test_stage", "eval_round", "score", "passed", "started_at", "completed_at"],
+        "test_answers": ["test_stage", "eval_round", "question_id", "unit_code", "bloom_level", "selected_answer", "correct_answer", "is_correct"],
+        "unit_mastery": ["test_stage", "eval_round", "unit_code", "unit_mastery_level", "mastery_status", "unit_score"],
         "practice_sessions": ["completed_at", "total_questions", "correct_answers", "total_score", "unit_code", "unit_mastery_level"],
         "activity_log": ["activity_type", "metadata", "occurred_at"],
-        "reflections": ["question_key", "answer_text", "answer_number", "updated_at"],
+        "reflections": ["entry_id", "unit_code", "question_key", "answer_text", "answer_number", "updated_at"],
     }
 
     def exports_view(self) -> dict:

@@ -65,10 +65,12 @@ class QuizService:
             summary = self.mastery_service.get_user_mastery_summary(user_id)
             test_stage = summary.get("next_test_stage") if summary.get("success") else None
             if not test_stage:
-                if summary.get("post_test_completed"):
+                if summary.get("training_complete"):
+                    message = "Every unit is at its target: your training is complete."
+                elif summary.get("post_test_completed"):
                     message = (
-                        "You have already completed both your Pre-Test and Post-Test. "
-                        "Head to Practice to keep improving your units."
+                        "Your next re-evaluation isn't open yet. Bring the units still below target to their "
+                        "target in Practice and it will open here."
                     )
                 else:
                     message = (
@@ -90,8 +92,9 @@ class QuizService:
                     "error": f"Dataset insufficient: {validation['units_available']} units, need 6"
                 }
             
-            # Generate quiz
-            questions, unit_codes = self.generator.generate_quiz()
+            # Generate quiz: a re-evaluation covers only the units still below target
+            gap_units = summary.get("gap_units") if test_stage == "reeval" else None
+            questions, unit_codes = self.generator.generate_quiz(units=gap_units, seen=self._exposure(user_id))
             
             # Create session
             session_id = str(uuid4())
@@ -103,6 +106,7 @@ class QuizService:
                 "started_at": datetime.now().isoformat(),
                 "current_question_index": 0,
                 "test_stage": test_stage,
+                "eval_round": summary.get("next_eval_round"),
             }
             
             # Prepare first question for response
@@ -122,6 +126,8 @@ class QuizService:
             return {
                 "success": True,
                 "session_id": session_id,
+                "test_stage": test_stage,
+                "eval_round": summary.get("next_eval_round"),
                 "total_questions": len(questions),
                 "current_question": first_question_data
             }
@@ -252,6 +258,10 @@ class QuizService:
                 return {"success": False, "error": "Session not found"}
             
             session = self.sessions[session_id]
+            # The attempt belongs to whoever started the session, never to
+            # a user_id supplied at completion time.
+            if str(session.get("user_id")) != str(user_id):
+                return {"success": False, "error": "This session belongs to another user."}
             questions = session["questions"]
             unit_codes = session["unit_codes"]
             answers = session["answers"]
@@ -272,8 +282,8 @@ class QuizService:
             # Insert quiz attempt
             insert_attempt_query = """
             INSERT INTO quiz_attempts
-            (id, user_id, score, passed, started_at, completed_at, test_stage)
-            VALUES (%s, %s, %s, %s, %s, %s, %s)
+            (id, user_id, score, passed, started_at, completed_at, test_stage, eval_round)
+            VALUES (%s, %s, %s, %s, %s, %s, %s, %s)
             """
 
             execute_query(
@@ -285,7 +295,8 @@ class QuizService:
                     False,
                     session.get("started_at"),
                     now,
-                    test_stage
+                    test_stage,
+                    session.get("eval_round"),
                 )
             )
             
@@ -333,7 +344,8 @@ class QuizService:
             unit_scores = {}
             is_passed = False
             try:
-                mastery_results = self.mastery_service.compute_and_save_unit_mastery(attempt_id, user_id)
+                mastery_results = self.mastery_service.compute_and_save_unit_mastery(
+                    attempt_id, user_id, only_tested=(test_stage == "reeval"))
                 is_passed = len(mastery_results) > 0 and all(
                     r["mastery_status"] == "Mastered" for r in mastery_results
                 )
@@ -357,14 +369,23 @@ class QuizService:
             # Clean up session
             del self.sessions[session_id]
 
+            # Per question, for the results page (by level, every question): no answer text, no key.
+            review = [{"question_number": idx + 1, "unit_code": unit_code, "bloom_level": question.bloom_level,
+                       "answered": bool(answers_by_index.get(idx, {}).get("selected_answer")),
+                       "is_correct": bool(answers_by_index.get(idx, {}).get("is_correct"))}
+                      for idx, (question, unit_code) in enumerate(zip(questions, unit_codes))]
+
             return {
                 "success": True,
                 "attempt_id": attempt_id,
                 "test_stage": test_stage,
+                "eval_round": session.get("eval_round"),
                 "total_questions": total_questions,
                 "correct_answers": correct_answers,
                 "total_score": total_score,
                 "max_possible_score": total_questions * 6,  # Max 6 points per question (C6)
+                "max_score": sum(self.generator.get_bloom_score(q.bloom_level) for q in questions),
+                "review": review,
                 "is_passed": is_passed,
                 "unit_mastery": unit_scores,
                 "mastered_units": [u for u, d in unit_scores.items() if d["is_mastered"]],
@@ -374,6 +395,20 @@ class QuizService:
         except Exception as e:
             return {"success": False, "error": f"Failed to complete quiz: {str(e)}"}
     
+    @staticmethod
+    def _exposure(user_id: str) -> Dict:
+        """question id -> 2 if it was in one of the learner's earlier evaluations, 1 if they answered it
+        wrong in Practice (they saw feedback on it); questions never seen are left out (0)."""
+        exposure = {}
+        for (qid,) in execute_query("SELECT DISTINCT question_id FROM practice_mistakes WHERE user_id = %s AND question_id IS NOT NULL",
+                                    (user_id,), fetch=True) or []:
+            exposure[str(qid)] = 1
+        for (qid,) in execute_query("""SELECT DISTINCT d.question_id FROM quiz_attempt_details d
+                                       JOIN quiz_attempts a ON a.id = d.attempt_id
+                                       WHERE a.user_id = %s AND a.completed_at IS NOT NULL""", (user_id,), fetch=True) or []:
+            exposure[str(qid)] = 2
+        return exposure
+
     def get_user_quiz_history(self, user_id: str, limit: int = 10) -> Dict:
         """
         Get quiz attempt history for a user, including a detailed
@@ -399,7 +434,7 @@ class QuizService:
         """
         try:
             query = """
-            SELECT id, started_at, completed_at, score, passed, test_stage
+            SELECT id, started_at, completed_at, score, passed, test_stage, eval_round
             FROM quiz_attempts
             WHERE user_id = %s
             ORDER BY completed_at DESC NULLS LAST, started_at DESC
@@ -414,7 +449,7 @@ class QuizService:
             bloom_order = {level: i for i, level in enumerate(QuizGenerator.BLOOM_LEVELS)}
 
             attempts = []
-            for attempt_id, started_at, completed_at, score, passed, test_stage in results:
+            for attempt_id, started_at, completed_at, score, passed, test_stage, eval_round in results:
                 detail_rows = execute_query(
                     """
                     SELECT question_id, unit_code, bloom_level, selected_answer, correct_answer, is_correct
@@ -441,13 +476,16 @@ class QuizService:
                         "question_number": idx + 1,
                         "unit_code": unit_code,
                         "bloom_level": bloom_level,
-                        "user_answer": user_answer,
+                        # whether answered, not the option text: with re-evaluations from the same bank,
+                        # a list of the learner's wrong options would let them rule options out
+                        "answered": user_answer not in (None, "", "-"),
                         "is_correct": bool(is_correct),
                     })
 
                 attempts.append({
                     "attempt_id": attempt_id,
                     "test_stage": test_stage or "pre",
+                    "eval_round": eval_round,
                     "started_at": started_at.isoformat() if started_at else None,
                     "completed_at": completed_at.isoformat() if completed_at else None,
                     "total_questions": len(detail_rows),

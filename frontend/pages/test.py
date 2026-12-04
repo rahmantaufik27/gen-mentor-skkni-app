@@ -10,26 +10,23 @@ The underlying scoring/mastery logic (utils/quiz_api.py, still calling the
 existing /api/quiz/* endpoints) is unchanged - only presentation/naming and
 availability gating are new here.
 
-The Test (the Placement Test) is taken exactly ONCE, ever - see
-utils/gating.py: test_enabled is True only before that one attempt, and
-permanently False afterward (enforced server-side too, see
-QuizService.start_quiz). There is no "retake"; Practice is the sole
-ongoing mechanism from then on. The page/menu are never hidden or
-disabled - only the Start button on render_test_start() is, alongside an
-inline message explaining why.
-
-Test History (show_test_history()) therefore shows at most ONE completed
-result, not a multi-attempt list - contrast with Practice History
-(components/mastery_dashboard.py), which tracks every repeatable Practice
-session.
+Evaluations run in a loop until every unit reaches its target (see
+utils/gating.py and QuizService.start_quiz): the Pre-Test once, the
+Post-Test (all units) once Practice brings every unit to target, then a
+re-evaluation of just the units still below target each time Practice
+brings those to target. A unit at target keeps its result. The start
+screen (render_test_start) shows this journey; Test History
+(show_test_history()) lists every evaluation.
 """
 
 import pandas as pd
 import streamlit as st
 from utils.quiz_api import (
     start_quiz, get_question, submit_answer,
-    complete_quiz, get_quiz_history, get_unit_code_map
+    complete_quiz, get_quiz_history, get_unit_code_map,
+    get_evaluation_journey,
 )
+from html import escape
 from utils.gating import get_learning_gating
 from utils.theme import render_exam_navigator, confirm_exam_action
 from datetime import datetime
@@ -88,102 +85,300 @@ def render_test_page():
         render_test_results()
 
 
-def _stage_label(stage: str) -> str:
-    """Human label for a test stage."""
+def _stage_label(stage: str, eval_round=None) -> str:
+    """Human label for a test stage: Pre-Test, Post-Test (round 1), Re-evaluation N (rounds 2+)."""
+    if stage == "reeval":
+        return f"Re-evaluation {eval_round}" if eval_round else "Re-evaluation"
     return "Post-Test" if stage == "post" else "Pre-Test"
+
+
+def _next_label(eval_round) -> str:
+    return "Post-Test" if (eval_round or 1) <= 1 else f"Re-evaluation {eval_round}"
+
+
+def _the(label: str) -> str:
+    """'the Post-Test', but 'Re-evaluation 2': a numbered evaluation takes no article."""
+    return label if (label or "").startswith("Re-evaluation") else f"the {label}"
+
+
+def _when(value, fmt="%d %b"):
+    try:
+        return datetime.fromisoformat(str(value)).strftime(fmt).lstrip("0")
+    except (TypeError, ValueError):
+        return "-"
+
+
+def _rank(level) -> int:
+    try:
+        return int(str(level or "")[1:])
+    except ValueError:
+        return 0
+
+
+def _plural(n: int, word: str) -> str:
+    return f"{n} {word}{'' if n == 1 else 's'}"
+
+
+def _start_test_session():
+    result = start_quiz()
+    if result.get("success"):
+        st.session_state.test_session_id = result.get("session_id")
+        st.session_state.test_current_question = 0
+        st.session_state.test_started = True
+        st.session_state.test_completed = False
+        st.rerun()
+    st.error(f"Could not start: {result.get('error', 'Unknown error')}")
 
 
 def render_test_start():
     """
-    Render test start screen. Always visible - eligibility (see
-    utils/gating.py) only disables the Start button below, with an inline
-    message explaining why; the page and sidebar menu are never hidden.
+    Before the Pre-Test: what the Pre-Test is, and its Start button.
 
-    The Test is a two-stage progression (Pre-Test then Post-Test). The
-    screen adapts its framing to whichever stage is next:
-    - Pre-Test available  -> Placement/Pre-Test framing, Start enabled.
-    - Pre-Test done, Post-Test not yet unlocked -> Start disabled, with a
-      message pointing the learner to finish their Practice recommendations.
-    - Post-Test unlocked   -> Post-Test framing, Start enabled.
-    - Both stages done     -> Start disabled, Practice presented as ongoing.
+    After it, the evaluation journey (GET /api/quiz/journey):
+      - a stepper: Pre-Test -> Learning -> Post-Test -> Learning ->
+        Re-evaluation N ... -> Complete
+      - an action card in one of three states: locked (units still below
+        target, with their Practice level), open (Start), complete
+      - each unit across every evaluation; a unit already at target is
+        "kept" and not tested again in a re-evaluation
+    Rounds are unlimited: a re-evaluation tests only the units still below
+    target, 6 questions each, and opens once Practice brings them to target
+    (QuizService.start_quiz enforces the same rule).
     """
     gating = get_learning_gating()
-    # What this screen is *about*: the Pre-Test until it's done, then the
-    # Post-Test from that point on (whether it's available now, still locked
-    # behind Practice, or already completed).
-    display_stage = "post" if gating.get("pre_test_completed") else "pre"
-    stage_name = _stage_label(display_stage)
+    if not gating.get("pre_test_completed"):
+        _render_pretest_start(gating)
+        return
+    journey = get_evaluation_journey()
+    if not journey.get("success"):
+        st.error(journey.get("error") or "Could not load your evaluations.")
+        return
+    _render_journey(journey)
 
+
+def _render_pretest_start(gating: dict):
     with st.container(border=True):
-        st.markdown(f"#### 📝 Start Your {stage_name}")
-
-    if not gating["test_enabled"]:
-        if gating.get("post_test_completed"):
-            st.warning(
-                "⚠️ You've completed both your Pre-Test and Post-Test. "
-                "Head to Practice to keep improving your units."
-            )
-        else:
-            # Pre-Test done, Post-Test still locked: Practice recommendations remain.
-            st.warning(
-                "⚠️ Your **Post-Test** isn't available yet. Clear your remaining "
-                "Practice recommendations - get every unit to its target Knowledge "
-                "Level - and the Post-Test will unlock here."
-            )
+        st.markdown("#### 📝 Start Your Pre-Test")
 
     col1, col2 = st.columns(2)
-
     with col1:
-        st.markdown(f"""
-        #### {stage_name} Information
+        st.markdown("""
+        #### Pre-Test Information
         - **Total Questions:** 36
         - **Question Types:** Multiple Choice
         - **Time Limit:** No time limit
         - **Randomization:** Questions are randomized
-        - The {stage_name} assesses your knowledge across all six units.
-        - The Test has two stages: the **Pre-Test** first, then the
-          **Post-Test** once you've cleared every Practice recommendation.
+        - The Pre-Test assesses your knowledge across all six units.
+        - After it, Practice works on the units below target. The
+          **Post-Test** opens once they reach target, and a short
+          **re-evaluation** follows for any unit still below.
 
         #### How to Take the Test
-        1. Click "Start {stage_name}" to begin
+        1. Click "Start Pre-Test" to begin
         2. Answer each question by selecting one option
         3. Click "Next Question" to proceed
         4. Review your progress at the top
         5. Complete all questions to see results
         """)
-
     with col2:
         st.info("""
         ✅ **Tips for Success**
         - Read each question carefully
         - Consider all options before answering
-        - You cannot go back to previous questions
-        - Results will show your score, pass/fail status, and detailed review
-        - Between the Pre-Test and Post-Test, Practice lets you keep
-          reinforcing your weakest units as many times as you like
+        - Results will show your score, your level per unit and what to practise
+        - Between evaluations, Practice lets you work on your weakest units as
+          many times as you like
         """)
-
     st.divider()
+    if st.button("Start Pre-Test", use_container_width=True, type="primary", key="start_test_btn",
+                 disabled=not gating["test_enabled"]):
+        _start_test_session()
 
-    if st.button(
-        f"Start {stage_name}", use_container_width=True, type="primary",
-        key="start_test_btn", disabled=not gating["test_enabled"],
-    ):
-        result = start_quiz()
 
-        if result.get("success"):
-            st.session_state.test_session_id = result.get("session_id")
-            st.session_state.test_current_question = 0
-            st.session_state.test_started = True
-            st.session_state.test_completed = False
-            st.rerun()
+def _units_text(codes, shorts) -> str:
+    names = [shorts.get(c, c.split(".")[-1]) for c in codes]
+    if not names:
+        return "no gap"
+    return _plural(len(names), "unit") if len(names) > 3 else ", ".join(sorted(names))
+
+
+def _render_journey(j: dict):
+    evaluations = j.get("evaluations") or []
+    units = sorted(j.get("units") or [], key=lambda u: u.get("short") or u["unit_code"])
+    shorts = {u["unit_code"]: u.get("short") or u["unit_code"].split(".")[-1] for u in units}
+    total = len(units)
+    rounds_done = sum(1 for e in evaluations if e["stage"] in ("post", "reeval"))
+    next_round = j.get("next_eval_round") or rounds_done + 1
+    next_label = _next_label(next_round)
+    complete = bool(j.get("training_complete"))
+    open_now = j.get("next_test_stage") in ("post", "reeval")
+    below = [u for u in units if u.get("mastery_status") != "Mastered"]
+
+    # ---- stepper
+    steps, state, prev_below = [], {}, []
+    for i, e in enumerate(evaluations):
+        if i:
+            steps.append(("Learning", _units_text(prev_below, shorts), "done"))
+        state.update(e.get("units") or {})
+        at = sum(1 for v in state.values() if v.get("status") == "Mastered")
+        steps.append((_stage_label(e["stage"], e.get("round")), f"{_when(e['date'])} · {at} of {total} at target", "done"))
+        prev_below = [c for c, v in state.items() if v.get("status") != "Mastered"]
+    if complete:
+        steps.append(("Complete", "all units at target", "now"))
+    else:
+        steps.append(("Learning", _units_text(prev_below, shorts), "done" if open_now else "now"))
+        steps.append((next_label, "open now" if open_now else "locked", "now" if open_now else "todo"))
+        steps.append(("Complete", "when no gap is left", "todo"))
+    html = ""
+    for i, (label, sub, kind) in enumerate(steps):
+        current = ' aria-current="step"' if kind == "now" else ""
+        html += (f'<li class="{kind}"{current}><b>{escape(label)}</b><span>{escape(sub)}</span></li>'
+                 + ('<li class="ar" aria-hidden="true">→</li>' if i < len(steps) - 1 else ""))
+    st.markdown(f'<div class="gm-tj-page"></div><nav class="gm-tj-steps" aria-label="Evaluation journey"><ol>{html}</ol></nav>',
+                unsafe_allow_html=True)
+
+    left, right = st.columns([1, 1.75], gap="medium")
+    with left:
+        if complete:
+            _card_complete(evaluations, total, j.get("record") or {})
+        elif open_now:
+            _card_open(j, next_label, rounds_done, total, shorts)
         else:
-            st.error(f"Failed to start test: {result.get('error', 'Unknown error')}")
+            _card_locked(evaluations, below, next_label, rounds_done)
+    with right:
+        _unit_table(evaluations, units, complete, rounds_done, next_label, set(j.get("gap_units") or []))
 
-    if not gating["test_enabled"]:
-        if st.button("Go to Practice", use_container_width=True, key="test_disabled_go_practice"):
+    if "test_show_review" not in st.session_state:
+        st.session_state.test_show_review = False
+    with st.container(key="gm_tj_review"):
+        if st.button("Hide the question review" if st.session_state.test_show_review else "Show the question review of each evaluation",
+                     key="gm_tj_review_btn"):
+            st.session_state.test_show_review = not st.session_state.test_show_review
+            st.rerun()
+    if st.session_state.test_show_review:
+        show_test_history()
+
+
+def _card_locked(evaluations, below, next_label, rounds_done):
+    last = _stage_label(evaluations[-1]["stage"], evaluations[-1].get("round")) if evaluations else "the Pre-Test"
+    n = len(below)
+    them = "all of them" if n > 1 else "it"
+    rows = ""
+    for u in below:
+        target, level = u.get("target_level") or "C4", u.get("practice_level")
+        if u.get("practice_reached"):
+            state, text = "ok", f"{level} in Practice ✓"
+        elif level and _rank(level) >= _rank(target):
+            state, text = "todo", f"Practise it again since {_the(last)}"
+        elif level:
+            state, text = "todo", f"{level} in Practice · target {target}"
+        else:
+            since = f"since {_the(last)}" if rounds_done else "yet"
+            state, text = "todo", f"Not practised {since} · target {target}"
+        rows += (f'<div class="u {state}"><span><code>{escape(u.get("short") or "")}</code> {escape(u.get("name") or "")}</span>'
+                 f'<b>{escape(text)}</b></div>')
+    with st.container(key="gm_tj_act_locked"):
+        st.markdown(f'<div class="gm-tj-act"><span class="chip">{escape(next_label)} · locked</span>'
+                    f'<h2>Close the gap first</h2><p>After {escape(_the(last))}, {_plural(n, "unit")} '
+                    f'{"is" if n == 1 else "are"} still below target. {"The " if rounds_done == 0 else ""}'
+                    f'{escape(next_label)} opens when Practice brings {them} to target.</p>'
+                    f'<div class="rows">{rows}</div></div>', unsafe_allow_html=True)
+        if st.button("Go to Practice", key="test_disabled_go_practice", type="primary"):
             st.session_state.current_page = "practice"
             st.rerun()
+
+
+def _card_open(j, next_label, rounds_done, total, shorts):
+    if rounds_done == 0:
+        title = f"Check all {total} units again"
+        text = (f"{6 * total} questions, one at each level C1 to C6 for every unit. A unit still below target goes back "
+                "to Practice, and a re-evaluation of just those units opens when it reaches target.")
+    else:
+        gap = sorted(j.get("gap_units") or [], key=lambda c: shorts.get(c, c))
+        n = len(gap)
+        codes = " and ".join(shorts.get(c, c) for c in gap) if n <= 2 else ", ".join(shorts.get(c, c) for c in gap)
+        kept = total - n
+        title = f"Check the {_plural(n, 'unit')} that {'was' if n == 1 else 'were'} below target"
+        text = (f"{6 * n} questions: {codes}, one at each level C1 to C6. "
+                + (f"The {_plural(kept, 'unit')} already at target keep{'s' if kept == 1 else ''} their earlier result. " if kept else "")
+                + "A unit still below target goes back to Practice, and a new round opens when it reaches target.")
+    with st.container(key="gm_tj_act_open"):
+        st.markdown(f'<div class="gm-tj-act"><span class="chip">{escape(next_label)} · open</span>'
+                    f'<h2>{escape(title)}</h2><p>{escape(text)}</p></div>', unsafe_allow_html=True)
+        if st.button(f"Start {next_label}", key="start_test_btn", type="primary"):
+            _start_test_session()
+
+
+def _card_complete(evaluations, total, record):
+    last = evaluations[-1] if evaluations else {}
+    label = _stage_label(last.get("stage"), last.get("round")) if last else "your last evaluation"
+    try:
+        days = (datetime.fromisoformat(last["date"]) - datetime.fromisoformat(evaluations[0]["date"])).days
+    except (KeyError, TypeError, ValueError, IndexError):
+        days = None
+    span = "" if days is None else (" on the same day" if days == 0 else f" in {_plural(days, 'day')}")
+    first, latest = record.get("confidence_first"), record.get("confidence_last")
+    conf = (f"{first} → {latest}" if first is not None and latest is not None and first != latest
+            else (f"{latest}" if latest is not None else "–"))
+    stats = [
+        (record.get("practice_sessions", 0), "practice sessions"),
+        (record.get("cues", 0), f"note cues, {record.get('cues_known', 0)} known in self-test"),
+        (record.get("reflections", 0), "reflections"),
+        (conf, "average confidence (1 to 5)" if latest is not None else "no confidence ratings yet"),
+    ]
+    grid = "".join(f'<div><b>{escape(str(v))}</b><span>{escape(t)}</span></div>' for v, t in stats)
+    with st.container(key="gm_tj_act_done"):
+        st.markdown(f'<div class="gm-tj-act"><span class="chip">Training complete</span>'
+                    f'<h2>All {total} units are at target</h2><p>Confirmed by {escape(_the(label))} on '
+                    f'{escape(_when(last.get("date"), "%d %b %Y"))}, after {_plural(len(evaluations), "evaluation")}{span}.</p>'
+                    f'<div class="stats">{grid}</div></div>', unsafe_allow_html=True)
+        if st.button("See my learning record", key="gm_tj_record"):
+            st.session_state.current_page = "data_analytics"
+            st.rerun()
+
+
+def _unit_table(evaluations, units, complete, rounds_done, next_label, gap_units):
+    targets = {u.get("target_level") or "C4" for u in units}
+    uniform = len(targets) == 1
+    pending = not complete
+    to_test = {u["unit_code"] for u in units} if rounds_done == 0 else gap_units
+    head = "<th>Unit</th>" + ("" if uniform else "<th>Target</th>")
+    for e in evaluations:
+        head += f'<th>{escape(_stage_label(e["stage"], e.get("round")))}<span>{escape(_when(e["date"]))}</span></th>'
+    if pending:
+        head += f'<th>{escape(next_label)}<span>next</span></th>'
+    head += "<th>Status</th>"
+    body = ""
+    for u in units:
+        code = u["unit_code"]
+        row = f'<td class="nm"><code>{escape(u.get("short") or "")}</code> {escape(u.get("name") or "")}</td>'
+        if not uniform:
+            row += f'<td>{escape(u.get("target_level") or "C4")}</td>'
+        seen = False
+        for e in evaluations:
+            v = (e.get("units") or {}).get(code)
+            if v:
+                ok = v.get("status") == "Mastered"
+                row += f'<td><span class="lv {"at" if ok else "below"}">{escape(v.get("level") or "-")}</span></td>'
+                seen = True
+            else:
+                row += f'<td><span class="kept">{"kept" if seen else "–"}</span></td>'
+        if pending:
+            row += ('<td><span class="totest">to test</span></td>' if code in to_test
+                    else '<td><span class="kept">kept</span></td>')
+        if u.get("mastery_status") == "Mastered":
+            status = '<span class="st ok">At target</span>'
+        elif u.get("practice_reached"):
+            status = '<span class="st ready">Ready to re-test</span>'
+        else:
+            status = '<span class="st below">Below target</span>'
+        body += f"<tr>{row}<td>{status}</td></tr>"
+    side = f"Target {next(iter(targets))} for every unit" if uniform else "Targets differ per unit"
+    st.markdown(f'<section class="gm-tj-units" aria-label="Units across evaluations"><div class="h"><h2>Each unit across '
+                f'evaluations</h2><span>{escape(side)}</span></div><div class="tw"><table><thead><tr>{head}</tr></thead>'
+                f'<tbody>{body}</tbody></table></div><div class="foot">“Kept” means the unit reached target in an earlier '
+                'evaluation and is not tested again. Every evaluation is stored, so Data Analytics shows the whole path.'
+                '</div></section>', unsafe_allow_html=True)
 
 
 def render_test_progress():
@@ -408,143 +603,176 @@ def render_test_progress():
         )
 
 
+LEVEL_NAMES = (("C1", "Remember"), ("C2", "Understand"), ("C3", "Apply"), ("C4", "Analyse"), ("C5", "Evaluate"), ("C6", "Create"))
+
+
+def _leave_results(page=None):
+    """Clear the finished attempt; page None goes back to the Test overview (the journey)."""
+    for key, value in (("test_started", False), ("test_current_question", 0), ("test_session_id", None),
+                       ("test_completed", False), ("test_result", None), ("test_question_status", {}),
+                       ("test_question_answers", {}), ("test_view_index", None), ("test_show_review", False)):
+        st.session_state[key] = value
+    if page:
+        st.session_state.current_page = page
+    st.rerun()
+
+
 def render_test_results():
-    """Render test results with mastery information"""
-    result_data = st.session_state.test_result or {}
+    """
+    Results of the evaluation just taken (Pre-Test, Post-Test or a re-evaluation):
+    score, right/wrong per thinking level, each tested unit's level against its target
+    (with the level it had before), the units a re-evaluation did not test again, and
+    what comes next - Practice and the units' materials, or Training complete.
+    """
+    r = st.session_state.test_result or {}
+    stage, rnd = r.get("test_stage", "pre"), r.get("eval_round")
+    label = _stage_label(stage, rnd)
+    journey = get_evaluation_journey()
+    evals = journey.get("evaluations") or [] if journey.get("success") else []
+    units = {u["unit_code"]: u for u in (journey.get("units") or [])}
+    tested = r.get("unit_mastery") or {}
+    shorts = {c: (units.get(c) or {}).get("short") or c.split(".")[-1] for c in set(units) | set(tested)}
+    names = {c: (units.get(c) or {}).get("name") or "" for c in shorts}
+    this_eval, earlier = (evals[-1], evals[:-1]) if evals else ({}, [])
 
-    # Display results header (stage-aware: Pre-Test vs Post-Test)
-    stage_name = _stage_label(result_data.get("test_stage", "pre"))
-    st.subheader(f"{stage_name} Complete!")
-    st.divider()
+    def previous(code):
+        for e in reversed(earlier):
+            v = (e.get("units") or {}).get(code)
+            if v:
+                return v.get("level"), _stage_label(e["stage"], e.get("round"))
+        return None, None
 
-    # Main score display
-    col1, col2, col3, col4 = st.columns(4)
+    below = sorted((c for c, d in tested.items() if not d.get("is_mastered")), key=lambda c: shorts.get(c, c))
+    complete = bool(journey.get("training_complete"))
+    total = r.get("total_questions", 0)
+    n_units = len(tested)
 
-    total_questions = result_data.get("total_questions", 0)
-    correct_answers = result_data.get("correct_answers", 0)
-    max_score = result_data.get("max_possible_score", 1)
-    total_score = result_data.get("total_score", 0)
-
-    with col1:
-        score_percentage = (total_score / max_score * 100) if max_score > 0 else 0
-        st.metric(
-            "Score",
-            f"{score_percentage:.1f}%",
-            delta=f"{correct_answers}/{total_questions}"
-        )
-
-    with col2:
-        status = "PASSED" if result_data.get("is_passed") else "FAILED"
-        st.metric("Status", status)
-
-    with col3:
-        st.metric("Total Points", f"{total_score}")
-
-    with col4:
-        st.metric("Max Possible", f"{max_score}")
-
-    st.divider()
-
-    # Pass/Fail determination
-    is_passed = result_data.get("is_passed", False)
-
-    if is_passed:
-        st.success(f"Congratulations! You passed the test!")
+    # ---- head
+    if stage == "reeval":
+        prev = _stage_label(earlier[-1]["stage"], earlier[-1].get("round")) if earlier else "the last evaluation"
+        sub = (f"{total} questions on the {_plural(n_units, 'unit')} that {'was' if n_units == 1 else 'were'} below "
+               f"target after {_the(prev)}.")
+    elif stage == "post":
+        sub = f"{total} questions on all {n_units} units, one at each level C1 to C6 per unit."
     else:
-        st.warning(f"You did not pass this time. Keep practicing!")
+        sub = f"{total} questions on all {n_units} units: your starting level on each."
+    left, right = st.columns([2.6, 2], vertical_alignment="bottom")
+    with left:
+        st.markdown(f'<div class="gm-tr-page"></div><div class="gm-pf-head"><div class="k">Test · {escape(label)} · '
+                    f'{escape(_when(this_eval.get("date"), "%d %b %Y"))}</div><h1>{escape(label)} complete</h1>'
+                    f'<div class="s">{escape(sub)}</div></div>', unsafe_allow_html=True)
+    with right:
+        with st.container(key="gm_tr_btns_head"):
+            if st.button("Test overview", key="gm_tj_overview"):
+                _leave_results()
+            if below:
+                if st.button("Go to Practice", key="gm_tr_practice_top", type="primary"):
+                    _leave_results("practice")
+            elif st.button("See my learning record", key="gm_tr_record_top", type="primary"):
+                _leave_results("data_analytics")
 
-    st.divider()
+    # ---- summary: score, by level, against the goal
+    review = r.get("review") or []
+    counts = {code: [0, 0, 0] for code, _ in LEVEL_NAMES}  # correct, wrong, skipped
+    for q in review:
+        lv = (q.get("bloom_level") or "").upper()
+        if lv in counts:
+            counts[lv][0 if q.get("is_correct") else (1 if q.get("answered") else 2)] += 1
+    top = max([sum(v) for v in counts.values()] + [1])
+    any_skipped = any(v[2] for v in counts.values())
+    bars = ""
+    for code, name in LEVEL_NAMES:
+        ok, bad, skip = counts[code]
+        n = ok + bad + skip
+        bars += (f'<div class="lv"><b>{f"{ok} of {n}" if n else "–"}</b>'
+                 f'<div class="bar" aria-hidden="true"><i class="skip" style="height:{skip / top * 100:.0f}%"></i>'
+                 f'<i class="bad" style="height:{bad / top * 100:.0f}%"></i>'
+                 f'<i class="ok" style="height:{ok / top * 100:.0f}%"></i></div>'
+                 f'<span class="c">{code}</span><span class="n">{name}</span></div>')
+    goal = ""
+    for code in sorted(tested, key=lambda c: shorts.get(c, c)):
+        d = tested[code]
+        level, target = d.get("unit_mastery_level"), d.get("target_level") or "C4"
+        ok = bool(d.get("is_mastered"))
+        segs = "".join(f'<span class="{"on" if k <= _rank(level) else ""}{" tgt" if k == _rank(target) else ""}"></span>'
+                       for k in range(1, 7))
+        text = (f"{level} · target reached" if ok else f"{level} · target {target}") if level else f"No level · target {target}"
+        before, where = previous(code)
+        change = ""
+        if before:
+            change = (f"▲ from {before} in {_the(where)}" if _rank(level) > _rank(before)
+                      else f"Same as {_the(where)} ({before})" if _rank(level) == _rank(before)
+                      else f"▼ from {before} in {_the(where)}")
+        goal += (f'<div class="g {"ok" if ok else "todo"}"><div class="t"><span><code>{escape(shorts.get(code, code))}</code> '
+                 f'{escape(names.get(code, ""))}</span><b>{escape(text)}</b></div><div class="seg" aria-hidden="true">{segs}</div>'
+                 + (f'<div class="s">{escape(change)}</div>' if change else "") + '</div>')
+    score, max_score = r.get("total_score", 0), r.get("max_score") or r.get("max_possible_score") or 1
+    reached = n_units - len(below)
+    st.markdown(
+        f'<section class="gm-pf-sum gm-tr-sum" aria-label="Summary">'
+        f'<div class="p score"><div class="k">Score</div><div class="big"><b>{r.get("correct_answers", 0)}</b>'
+        f'<span>of {total} correct</span></div><div class="s">{score} of {max_score} points ({score / max_score * 100:.0f}%). '
+        f'Harder levels count for more. {reached} of {_plural(n_units, "unit")} tested reached target.</div></div>'
+        f'<div class="p levels"><div class="h"><div class="k">By thinking level</div><div class="legend">'
+        f'<span><i class="ok"></i>Correct</span><span><i class="bad"></i>Wrong</span>'
+        + ('<span><i class="skip"></i>Skipped</span>' if any_skipped else "") + '</div></div>'
+        f'<div class="grid">{bars}</div></div>'
+        f'<div class="p goal"><div class="k">Against your goal · {"units tested" if stage == "reeval" else "all units"}</div>'
+        f'{goal or "<div class=s>No unit level this time.</div>"}</div></section>', unsafe_allow_html=True)
 
-    # Unit Mastery Summary
-    st.subheader("Unit Mastery Summary")
+    # ---- units a re-evaluation did not test again
+    kept = [u for c, u in sorted(units.items(), key=lambda kv: kv[1].get("short") or kv[0]) if c not in tested]
+    if stage == "reeval" and kept:
+        chips = "".join(f'<span><b>{escape(u.get("short") or "")}</b> {escape(u.get("unit_mastery_level") or "-")} · '
+                        f'{escape(previous(u["unit_code"])[1] or "earlier")}</span>' for u in kept)
+        st.markdown(f'<section class="gm-tr-kept" aria-label="Units not tested again"><b>{_plural(len(kept), "unit")} not '
+                    f'tested again, already at target:</b>{chips}</section>', unsafe_allow_html=True)
 
-    unit_mastery = result_data.get("unit_mastery", {})
-    mastered_units = result_data.get("mastered_units", [])
-    remedial_units = result_data.get("remedial_units", [])
-    code_map = _get_code_map()
+    # ---- what comes next
+    rounds_done = sum(1 for e in evals if e.get("stage") in ("post", "reeval"))
+    next_label = _next_label(journey.get("next_eval_round") or rounds_done + 1)
+    if below:
+        codes = [shorts.get(c, c) for c in below]
+        one = len(below) == 1
+        if stage == "pre":
+            title = f"Practise the {_plural(len(below), 'unit')} below target"
+            text = (f"Practice works on {'it' if one else 'them'} first. The Post-Test opens when "
+                    f"{'it reaches' if one else 'all of them reach'} target in Practice.")
+        else:
+            title = (f"{codes[0]} {names.get(below[0], '')} is still below target" if one
+                     else f"{len(below)} units are still below target: {' and '.join(codes)}")
+            text = (f"Practise {'it' if one else 'them'} until {'it reaches' if one else 'each reaches'} target in "
+                    f"Practice. {next_label} then opens with just {'that unit' if one else 'those units'} "
+                    f"({6 * len(below)} questions); every other unit keeps this result.")
+        with st.container(key="gm_tr_next"):
+            st.markdown(f'<div class="gm-tr-next"><div class="k">Next step</div><div class="t">{escape(title)}</div>'
+                        f'<div class="s">{escape(text)}</div></div>', unsafe_allow_html=True)
+            if st.button(f"Read the {' and '.join(codes)} materials" if len(codes) <= 2
+                         else f"Read the materials for these {len(codes)} units",
+                         key="gm_tr_read"):
+                _leave_results("reading_materials")
+            if st.button("Go to Practice", key="gm_tr_practice", type="primary"):
+                _leave_results("practice")
+    elif complete:
+        with st.container(key="gm_tr_done"):
+            st.markdown(f'<div class="gm-tr-next"><span class="chip">Training complete</span><div class="t">All '
+                        f'{len(units)} units are at target</div><div class="s">This was your last evaluation: no unit is '
+                        'below target any more. Data Analytics shows the whole path from the Pre-Test.</div></div>',
+                        unsafe_allow_html=True)
+            if st.button("See my learning record", key="gm_tr_record"):
+                _leave_results("data_analytics")
 
-    if unit_mastery:
-        col1, col2 = st.columns(2)
-
-        with col1:
-            st.markdown("### Mastered Units")
-            if mastered_units:
-                for unit in mastered_units:
-                    unit_data = unit_mastery.get(unit, {})
-                    score = unit_data.get("score", 0)
-                    max_s = unit_data.get("max", 21)
-                    st.success(f"{code_map.get(unit, unit)}: {score}/{max_s} points")
-            else:
-                st.info("No units mastered yet")
-
-        with col2:
-            st.markdown("### Remedial Units (Need Improvement)")
-            if remedial_units:
-                for unit in remedial_units:
-                    unit_data = unit_mastery.get(unit, {})
-                    score = unit_data.get("score", 0)
-                    max_s = unit_data.get("max", 21)
-                    st.warning(f"{code_map.get(unit, unit)}: {score}/{max_s} points")
-            else:
-                st.info("All units mastered!")
-
-    st.divider()
-
-    # Action buttons. Test can never be retaken (see utils/gating.py /
-    # QuizService.start_quiz), so there is no "Take Another Test" option
-    # here - Practice is always the next step forward from this screen.
-    if "test_show_review" not in st.session_state:
-        st.session_state.test_show_review = False
-
-    col1, col2, col3, col4 = st.columns(4)
-
-    with col1:
-        if st.button("Go to Practice", use_container_width=True, type="primary"):
-            st.session_state.test_started = False
-            st.session_state.test_current_question = 0
-            st.session_state.test_session_id = None
-            st.session_state.test_completed = False
-            st.session_state.test_result = None
-            st.session_state.test_question_status = {}
-            st.session_state.test_question_answers = {}
-            st.session_state.test_view_index = None
-            st.session_state.current_page = "practice"
-            st.rerun()
-
-    with col2:
-        review_label = "Hide Test Review" if st.session_state.test_show_review else "View Test Review"
-        if st.button(review_label, use_container_width=True):
-            st.session_state.test_show_review = not st.session_state.test_show_review
-            st.rerun()
-
-    with col3:
-        if st.button("Go Home", use_container_width=True):
-            st.session_state.test_started = False
-            st.session_state.test_current_question = 0
-            st.session_state.test_session_id = None
-            st.session_state.test_completed = False
-            st.session_state.test_result = None
-            st.session_state.test_question_status = {}
-            st.session_state.test_question_answers = {}
-            st.session_state.test_view_index = None
-            st.session_state.current_page = "profile"
-            st.rerun()
-
-    with col4:
-        if st.button("Exit Exam", use_container_width=True):
-            st.session_state.test_started = False
-            st.session_state.test_current_question = 0
-            st.session_state.test_session_id = None
-            st.session_state.test_completed = False
-            st.session_state.test_result = None
-            st.session_state.test_question_status = {}
-            st.session_state.test_question_answers = {}
-            st.session_state.test_view_index = None
-            st.session_state.current_page = "data_analytics"
-            st.rerun()
-
-    if st.session_state.test_show_review:
-        show_test_history()
+    # ---- every question
+    if review:
+        rows = ""
+        for q in review:
+            state, text = (("ok", "Correct") if q.get("is_correct")
+                           else (("bad", "Wrong") if q.get("answered") else ("skip", "Skipped")))
+            rows += (f'<div class="r"><b>Q{q["question_number"]}</b><code>{escape(shorts.get(q.get("unit_code"), q.get("unit_code") or ""))}</code>'
+                     f'<span>{escape(q.get("bloom_level") or "")}</span><i></i><em class="{state}">{text}</em></div>')
+        with st.container(key="gm_tr_all"):
+            with st.expander(f"All {len(review)} questions", expanded=False):
+                st.markdown(f'<div class="gm-pf-all">{rows}</div>', unsafe_allow_html=True)
 
 
 def show_test_history():
@@ -570,7 +798,7 @@ def show_test_history():
             return
 
         for attempt in attempts:
-            stage_name = _stage_label(attempt.get("test_stage", "pre"))
+            stage_name = _stage_label(attempt.get("test_stage", "pre"), attempt.get("eval_round"))
             st.markdown(f"##### {stage_name}")
             col1, col2, col3 = st.columns(3)
 
@@ -594,8 +822,7 @@ def show_test_history():
                         "Question No.": r["question_number"],
                         "Unit": code_map.get(r["unit_code"], r["unit_code"]),
                         "Question Knowledge Level": r["bloom_level"],
-                        "User Answer": r["user_answer"],
-                        "Result": "✅ Correct" if r["is_correct"] else "❌ Wrong",
+                        "Result": "✅ Correct" if r["is_correct"] else ("❌ Wrong" if r.get("answered", True) else "– Skipped"),
                     }
                     for r in review
                 ])

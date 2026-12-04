@@ -1,7 +1,8 @@
 """
 Public landing page - the first thing a signed-out visitor sees (main.py
 sends them here; Sign In / Create Account lead on to pages/login.py and
-pages/register.py).
+pages/register.py, the Philosophy and Tutorial menus to pages/philosophy.py
+and pages/tutorial.py).
 
 The page itself is assets/landing.html, shown in an iframe so its own
 script can run (the clickable career ladder) - st.markdown would strip it.
@@ -12,7 +13,7 @@ normally and the frame never shows its own scrollbar.
 import streamlit as st
 import streamlit.components.v1 as components
 
-st.set_page_config(page_title="GAMASKILL", page_icon=":books:", layout="wide", initial_sidebar_state="collapsed")
+st.set_page_config(page_title="GAMASKILL", page_icon="assets/brand/favicon.png", layout="wide", initial_sidebar_state="collapsed")
 
 # A signed-in learner has no use for the landing page.
 if st.session_state.get("logged_in"):
@@ -35,5 +36,9 @@ st.markdown(
     unsafe_allow_html=True,
 )
 
+# /landing?go=how (from the Philosophy page's menu) scrolls to that section.
+_go = st.query_params.get("go", "")
+_go = _go if _go in ("career", "how", "inside") else ""
+
 with open("assets/landing.html", "r", encoding="utf-8") as f:
-    components.html(f.read(), height=3200, scrolling=False)
+    components.html(f.read().replace("__GO__", _go), height=3200, scrolling=False)

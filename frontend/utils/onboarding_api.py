@@ -8,7 +8,7 @@ endpoint, matching the {"success": bool, ...}-never-raises convention used
 by the other api utils (see utils/profile_api.py).
 """
 
-import httpx
+from utils import api_http as httpx  # adds the learner API token
 import streamlit as st
 from config import backend_endpoint
 

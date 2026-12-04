@@ -260,6 +260,27 @@ class Neo4jService:
             database="fix-knowledge-question-base",
         )
 
+    def get_question_with_answer(self, question_id: str) -> Optional[Dict]:
+        """One question from the bank by its id (elementId), WITH its correct
+        answer - for server-side checks only (the Notes hint guard makes sure
+        an LLM explanation never gives this answer away). Never forward
+        correct_answer_text to the client."""
+        records = self._run_query(
+            """
+            MATCH (q:EvaluationQuestion) WHERE elementId(q) = $qid
+            OPTIONAL MATCH (q)-[:HAS_ANSWER_OPTION]->(option:AnswerOption)
+            WITH q, collect(DISTINCT option.text) AS options
+            OPTIONAL MATCH (q)-[:HAS_CORRECT_ANSWER]->(answer:CorrectAnswer)
+            WITH q, options, collect(DISTINCT answer.text) AS correct_answers
+            RETURN q.soal AS question_text, q.bloom_level AS bloom_level, options,
+                   coalesce(head(correct_answers), q.jawaban) AS correct_answer_text
+            """,
+            {"qid": question_id},
+            purpose="note_hint_guard",
+            database="fix-knowledge-question-base",
+        )
+        return records[0] if records else None
+
     def get_all_test_questions(self) -> List[Dict]:
         """Return the complete question bank for the Test generator."""
         return self._query_completeknowledgebase_questions()

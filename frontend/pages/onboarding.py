@@ -1,90 +1,92 @@
 """
 Onboarding wizard - shown once right after a first login (see main.py,
 which exec's this instead of pages/learner_profile.py while
-st.session_state.onboarding_completed is False).
+st.session_state.onboarding_completed is False), and reachable again from
+the "Onboarding" menu.
 
-Five steps, driven entirely by st.session_state.onboarding_step (1-5):
-  1. Welcome           - what GAMASKILL is, grounded in the SKKNI standard
-  2. Choose Your Path   - pick a target SKKNI level/role, preview the ladder
-  3. Your Journey       - the 6 real units under today's active track
-  4. Building Your Path - a short animated payoff for steps 2-3
-  5. Ready               - recap + hand-off into the learner hub
+Layout: a navy side panel (brand, 5-step stepper, standard badges) next to
+the step itself (step counter + progress bars + "Skip intro", the step, and
+Back / Continue). Five steps, driven by st.session_state.onboarding_step:
+  1. Welcome        - what GAMASKILL does, an example C1-C6 bar
+  2. Career path    - the KKNI ladder as rising stairs (L2-L9, PON TIK 2025
+                      roles); mark a current role and a goal; "Your path"
+  3. Your competency units - the Level 4 milestone, one card per SKKNI unit
+  4. How it works   - the loop: Placement Test -> learn the gap -> Post-Test
+                      -> re-evaluation until no gap -> training complete
+  5. Ready          - recap + start the Placement Test or open the dashboard
 
-Every "Skip" (steps 1-2) and both buttons on step 5 call
-utils/onboarding_api.py::complete_onboarding() and hand off into the normal
-learner hub (pages/learner_profile.py, via main.py) - skipping always lands
-on Profile Overview, same as finishing normally with no goal chosen.
+"Skip intro" jumps to step 5. Both buttons on step 5 call
+utils/onboarding_api.py::complete_onboarding() with the chosen goal and hand
+off into the learner hub.
 
 NOTE: main.py handles authentication check, st.set_page_config(), and theme
 injection - this code is exec'd by main.py, so don't duplicate those calls.
 """
 
+from html import escape
 import streamlit as st
-import streamlit.components.v1 as components
 
-from utils.theme import render_brand
+from utils.brand import logo_mark, wordmark
+from utils.theme import BRAND_TAGLINE
 from utils.onboarding_api import complete_onboarding
 from utils.materials_api import get_all_units
 from data.skkni_ladder import (
-    LEVELS, ACTIVE_LEVEL, ACTIVE_ROLE, get_roles_for_level,
+    LEVELS, ACTIVE_LEVEL, ACTIVE_ROLE, get_roles_for_level, role_count_label,
 )
 
-TOTAL_STEPS = 5
+STEPS = [
+    ("Welcome", "What GAMASKILL does"),
+    ("Career path", "Where you are, where you go"),
+    ("Your competency units", "Competencies required by regulation"),
+    ("How it works", "The loop until no gap remains"),
+    ("Ready", "Start the Placement Test"),
+]
 
-# Onboarding is a focused, full-bleed wizard - not part of the normal app
-# shell (utils/theme.py::render_sidebar_nav) - hide the sidebar the same way
-# pages/login.py does for the auth pages.
+# The six units under Assistant Web Developer, keyed by the "NNN" part of
+# unit_code (J.620100.NNN.XX). The Indonesian titles come from Neo4j when
+# the API answers; these are the fallback and the short English names.
+UNITS = [
+    ("005", "User interface", "Mengimplementasikan User Interface"),
+    ("010", "Text, graphics & multimedia",
+     "Menerapkan perintah eksekusi bahasa pemrograman berbasis teks, grafik, dan multimedia"),
+    ("015", "Organise functions & files",
+     "Menyusun fungsi, file atau sumber daya pemrograman yang lain dalam organisasi yang rapi"),
+    ("016", "Coding guidelines", "Menulis kode dengan prinsip sesuai guidelines dan best practices"),
+    ("017", "Structured programming", "Mengimplementasikan pemrograman terstruktur"),
+    ("019", "Libraries & components", "Menggunakan library atau komponen pre-existing"),
+]
+UNIT_SHORTS = ", ".join(code for code, _, _ in UNITS)
+
 st.markdown(
     """
     <style>
-        [data-testid="collapsedControl"] { display: none !important; }
+        [data-testid="collapsedControl"], [data-testid="stSidebarCollapsedControl"] { display: none !important; }
         section[data-testid="stSidebar"] { display: none !important; }
     </style>
     """,
     unsafe_allow_html=True,
 )
 
-# English gloss for each of the 6 real SKKNI units under Assistant Web
-# Developer (step 3's unit list) - titles themselves come from Neo4j in
-# Bahasa Indonesia (the source standard's own language), so this is a
-# static supplementary translation, keyed by the short "NNN.NN" suffix of
-# unit_code the same way components/user_profile.py's chip labels are, not
-# by the full code (whose prefix format isn't guaranteed stable).
-UNIT_TITLE_EN = {
-    "005.02": "Implementing the user interface",
-    "010.01": "Running text-, graphics-, and multimedia-based programming language commands",
-    "015.01": "Organizing functions, files, and other programming resources neatly",
-    "016.01": "Writing code to guidelines and best practices",
-    "017.02": "Implementing structured programming",
-    "019.02": "Using pre-existing libraries or components",
-}
+for _key, _default in (
+    ("onboarding_step", 1),
+    ("onboarding_target_level", None),
+    ("onboarding_target_role", None),
+    # "Where are you now" - illustrative, separate from ACTIVE_LEVEL; None
+    # until the learner marks one (then the stairs show L4 as "now").
+    ("onboarding_current_level", None),
+    ("onboarding_current_role", None),
+):
+    if _key not in st.session_state:
+        st.session_state[_key] = _default
 
 
-def _unit_title_en(unit_code: str) -> str:
-    short_code = ".".join(unit_code.split(".")[-2:]) if unit_code.count(".") >= 2 else unit_code
-    return UNIT_TITLE_EN.get(short_code, "")
+def _go(step: int):
+    st.session_state.onboarding_step = step
+    st.rerun()
 
 
-if "onboarding_step" not in st.session_state:
-    st.session_state.onboarding_step = 1
-if "onboarding_target_level" not in st.session_state:
-    st.session_state.onboarding_target_level = None
-if "onboarding_target_role" not in st.session_state:
-    st.session_state.onboarding_target_role = None
-# Step 2's "Current Role" mark (see _render_step_path) - an illustrative
-# "where are you now" preview, separate from ACTIVE_LEVEL; None until the
-# user explicitly marks one.
-if "onboarding_current_level" not in st.session_state:
-    st.session_state.onboarding_current_level = None
-if "onboarding_current_role" not in st.session_state:
-    st.session_state.onboarding_current_role = None
-
-
-def _dots(on: int):
-    dots_html = "".join(
-        f'<i class="{"on" if i <= on else ""}"></i>' for i in range(1, TOTAL_STEPS + 1)
-    )
-    st.markdown(f'<div class="gm-onb-dots">{dots_html}</div>', unsafe_allow_html=True)
+def _first_name() -> str:
+    return escape((st.session_state.get("user_name") or "there").split(" ")[0])
 
 
 def _finish_onboarding(next_page: str, target_role: str = None, target_level: int = None):
@@ -92,414 +94,409 @@ def _finish_onboarding(next_page: str, target_role: str = None, target_level: in
     complete_onboarding(target_role, target_level)
     st.session_state.onboarding_completed = True
     st.session_state.current_page = next_page
-    for key in ("onboarding_step", "onboarding_target_level", "onboarding_target_role"):
+    for key in ("onboarding_step", "onboarding_target_level", "onboarding_target_role",
+                "onboarding_current_level", "onboarding_current_role", "onb_browse_level"):
         st.session_state.pop(key, None)
     st.rerun()
 
 
-def _render_step_welcome():
-    first_name = (st.session_state.get("user_name") or "there").split(" ")[0]
-    _dots(1)
+# ----------------------------------------------------------------------
+# Chrome: side panel, step counter, nav
+# ----------------------------------------------------------------------
+def _render_side(step: int):
+    rows = []
+    for i, (title, sub) in enumerate(STEPS, start=1):
+        state = "done" if i < step else ("now" if i == step else "")
+        mark = "✓" if i < step else str(i)
+        rows.append(
+            f'<li class="{state}"><span class="gm-onb-dot">{mark}</span>'
+            f'<span class="gm-onb-st"><b>{title}</b><span>{sub}</span></span></li>'
+        )
     st.markdown(
-        """
-        <div class="gm-onb-pill-row">
-            <span class="gm-onb-pill">SKKNI · Kepmenaker 282/2016</span>
-            <span class="gm-onb-pill">BNSP-regulated</span>
-            <span class="gm-onb-pill">PON TIK 2025</span>
-        </div>
-        """,
+        '<div class="gm-onb-side">'
+        f'<div class="gm-onb-brand"><span class="gm-onb-mark">{logo_mark(44)}</span>'
+        f'<span class="gm-onb-bt"><b>{wordmark()}</b><span>{BRAND_TAGLINE}</span></span></div>'
+        f'<ol class="gm-onb-steps" aria-label="Onboarding steps">{"".join(rows)}</ol>'
+        '<div class="gm-onb-std"><span class="gm-onb-std-k">Built on the national standard</span>'
+        '<div><span>SKKNI · Kepmenaker 282/2016</span><span>BNSP-regulated</span><span>PON TIK 2025</span></div>'
+        '</div></div>',
         unsafe_allow_html=True,
     )
-    st.markdown(f"### Welcome, {first_name}! 👋")
-    st.write(
-        "GAMASKILL is an adaptive mastery platform, built on Indonesia's official "
-        "SKKNI competency standard. Instead of a fixed syllabus, it tracks what you "
-        "actually know, closes the gaps, and moves you forward one competency at a "
-        "time — toward a real, nationally recognized career ladder."
+
+
+def _render_topbar(step: int):
+    bars = "".join(f'<i class="{"on" if i <= step else ""}"></i>' for i in range(1, len(STEPS) + 1))
+    left, right = st.columns([5, 1.3], vertical_alignment="center")
+    with left:
+        st.markdown(
+            f'<div class="gm-onb-top"><span>Step {step} of {len(STEPS)} · {STEPS[step - 1][0]}</span>'
+            f'<div class="gm-onb-bars" aria-hidden="true">{bars}</div></div>',
+            unsafe_allow_html=True,
+        )
+    with right:
+        if step < len(STEPS):
+            with st.container(key="gm_onb_skip"):
+                if st.button("Skip intro", key="onb_skip", use_container_width=True):
+                    _go(len(STEPS))
+
+
+def _render_nav(step: int):
+    with st.container(key="gm_onb_nav"):
+        c1, _, c3 = st.columns([1, 2.5, 1.2])
+        with c1:
+            if step > 1 and st.button("← Back", key="onb_back", use_container_width=True):
+                _go(step - 1)
+        with c3:
+            if step < len(STEPS) and st.button("Continue", key="onb_next", type="primary",
+                                               use_container_width=True):
+                _go(step + 1)
+
+
+# ----------------------------------------------------------------------
+# Step 1: welcome
+# ----------------------------------------------------------------------
+def _render_step_welcome():
+    cells = "".join(
+        f'<span class="{"hit" if lv <= 2 else ""}{" target" if lv == 4 else ""}">C{lv}</span>' for lv in range(1, 7)
     )
-    st.write("")
-    if st.button("Continue", type="primary", use_container_width=True, key="onb_w_continue"):
-        st.session_state.onboarding_step = 2
-        st.rerun()
-    if st.button("Skip intro", use_container_width=True, key="onb_w_skip"):
-        _finish_onboarding("profile")
+    cards = [
+        ("01", "Placement Test", "36 questions, taken once. Finds your level, C1 to C6, on each of the six units."),
+        ("02", "Learn only the gap", "Reading, Practice, Notes and Reflection focus on the units still below target."),
+        ("03", "Check until no gap", "A Post-Test, then a short re-evaluation for any unit still below target."),
+    ]
+    card_html = "".join(
+        f'<div class="gm-onb-card"><span class="gm-onb-num">{n}</span><b>{t}</b><span>{d}</span></div>'
+        for n, t, d in cards
+    )
+    st.markdown(
+        '<section class="gm-onb-sec">'
+        f'<div class="gm-onb-head"><span class="gm-onb-kick">Welcome, {_first_name()}</span>'
+        '<div role="heading" aria-level="1" class="gm-onb-h1 big">Know your level on every unit. <mark>Then close the gap.</mark></div>'
+        '<p>GAMASKILL follows Indonesia\'s SKKNI competency standard. Instead of a fixed syllabus, it measures '
+        'what you already know, gives you material and practice only for the units still below target, and '
+        'checks again until none are left.</p></div>'
+        f'<div class="gm-onb-cards">{card_html}</div>'
+        '<div class="gm-onb-example"><div class="row"><b>How your level is shown</b><span class="ex">EXAMPLE</span></div>'
+        '<div class="row"><span class="code">J.620100.017.02</span><span class="togo">2 levels to go</span></div>'
+        f'<div class="gm-onb-cbar">{cells}</div>'
+        '<span class="cap">Filled = the level you reached. Outlined = the target for your role.</span></div>'
+        '</section>',
+        unsafe_allow_html=True,
+    )
+
+
+# ----------------------------------------------------------------------
+# Step 2: career path (rising stairs)
+# ----------------------------------------------------------------------
+def _marks():
+    """(now_level, now_role, goal_level, goal_role) - each None until the learner marks it."""
+    ss = st.session_state
+    return (ss.onboarding_current_level, ss.onboarding_current_role,
+            ss.onboarding_target_level, ss.onboarding_target_role)
+
+
+def _label(level, role) -> str:
+    return f"L{level} · {role}" if level and role else "Not chosen yet"
+
+
+def _status(n: int, now_l, goal_l) -> str:
+    if now_l and n == now_l:
+        return "now"
+    if goal_l and n == goal_l:
+        return "goal"
+    if now_l and goal_l and now_l < n < goal_l:
+        return "way"
+    return "past" if now_l and n < now_l else "later"
+
+
+def _climb(now_l, goal_l) -> str:
+    if not now_l:
+        return "Mark your current role"
+    if not goal_l:
+        return "Pick a goal"
+    up = goal_l - now_l
+    if up > 0:
+        return f"{up} level{'s' if up > 1 else ''} up"
+    return "Goal is your current level" if up == 0 else "Goal is below your current level"
 
 
 def _render_step_path():
-    _dots(2)
-    st.markdown("### Where do you want to go?")
-    st.write(
-        f"Browse a level below, then mark where you are now and where you "
-        f"want to go - nothing is set until you tap one of the two buttons. "
-        f"Wherever you aim, your real progress always starts at the one "
-        f"track open today — **{ACTIVE_ROLE}**."
+    ss = st.session_state
+    now_l, now_r, goal_l, goal_r = _marks()
+    # No level is browsed (and no role preselected) until the learner taps a stair.
+    browse = ss.get("onb_browse_level")
+
+    st.markdown(
+        '<div class="gm-onb-head"><div role="heading" aria-level="1" class="gm-onb-h1">Where are you now, and where do you want to go?</div>'
+        '<p>Pick a level to see its roles, then mark your current role and your goal.</p></div>',
+        unsafe_allow_html=True,
     )
 
-    # ONE row browses levels/roles - it's just a cursor, not a selection by
-    # itself. "Current Role" and "Set as my goal" are the only things that
-    # actually mark anything, so nothing on the ladder changes just from
-    # moving this row around.
-    browse_level = st.session_state.get("onb_browse_level", ACTIVE_LEVEL)
-    cols = st.columns(len(LEVELS))
-    for col, level in zip(cols, LEVELS):
-        with col:
-            if st.button(
-                f"L{level}", key=f"onb_browse_{level}",
-                type="primary" if browse_level == level else "secondary",
-                use_container_width=True,
-            ):
-                st.session_state.onb_browse_level = level
-                st.rerun()
-
-    roles = get_roles_for_level(browse_level)
-    browse_role = st.radio(
-        "Roles at this level", roles, key=f"onb_role_radio_{browse_level}",
-        label_visibility="collapsed",
+    legend = "".join(
+        f'<span><i class="{k}"></i>{t}</span>'
+        for k, t in (("now", "You are here"), ("way", "On the way"), ("goal", "Your goal"),
+                     ("past", "Already behind you"), ("later", "Later"))
     )
-
-    m1, m2 = st.columns(2)
-    with m1:
-        with st.container(key="onb_mark_current_wrap"):
-            if st.button("Current Role", use_container_width=True, key="onb_mark_current"):
-                st.session_state.onboarding_current_level = browse_level
-                st.session_state.onboarding_current_role = browse_role
-                st.rerun()
-    with m2:
-        with st.container(key="onb_mark_goal_wrap"):
-            if st.button("Set as my goal", use_container_width=True, key="onb_mark_goal"):
-                st.session_state.onboarding_target_level = browse_level
-                st.session_state.onboarding_target_role = browse_role
-                st.rerun()
-
-    current_level = st.session_state.onboarding_current_level or ACTIVE_LEVEL
-    goal_level = st.session_state.onboarding_target_level
-    goal_role = st.session_state.onboarding_target_role
-    _render_ladder_preview(current_level, goal_level, goal_role)
-
-    st.write("")
-    c1, c2 = st.columns([1, 3])
-    with c1:
-        if st.button("← Back", use_container_width=True, key="onb_p_back"):
-            st.session_state.onboarding_step = 1
-            st.rerun()
-    with c2:
-        if st.button("Continue", type="primary", use_container_width=True, key="onb_p_continue"):
-            st.session_state.onboarding_step = 3
-            st.rerun()
-    if st.button("Skip — decide later", use_container_width=True, key="onb_p_skip"):
-        _finish_onboarding("profile")
-
-
-def _render_ladder_preview(current_level: int, goal_level: int, goal_role: str):
-    """The career ladder as a connected rail (levels 2-9): one continuous
-    line - solid where the path is already open (up to ACTIVE_LEVEL), muted
-    where it's still locked - with role cards zigzagging above/below their
-    level's node so longer titles get real room instead of a cramped
-    staircase of pills. Status (locked / available / goal / current-preview /
-    top) is carried entirely by color and type, no per-level icon.
-
-    `current_level` is an illustrative "where are you now" preview, separate
-    from ACTIVE_LEVEL: picking a different one only adds a "You are here"
-    marker on the ladder, it never changes what's actually open - only
-    ACTIVE_LEVEL has real SKKNI units behind it today (see skkni_ladder.py).
-    """
-    steps = []
-    for i, level in enumerate(LEVELS):
-        roles_here = get_roles_for_level(level)
-        role_label = goal_role if level == goal_level and goal_role in roles_here else roles_here[0]
-
-        # Priority: goal > real active > preview-current > top > locked.
-        # goal_level is checked FIRST because ACTIVE_LEVEL is itself
-        # selectable as a goal (just not the default pick), and it must
-        # still show a visible change when picked - otherwise selecting it
-        # looks like the click did nothing. preview-current only shows its
-        # own marker when it differs from ACTIVE_LEVEL, so the common case
-        # (previewing from the real active level) looks exactly as before.
-        if level == goal_level:
-            status_class, status_text = "goal", "Your goal"
-        elif level == ACTIVE_LEVEL:
-            status_class, status_text = "available", "Available now"
-        elif level == current_level:
-            status_class, status_text = "current", "You are here"
-        elif level == LEVELS[-1]:
-            status_class, status_text = "top", "Top of ladder"
-        else:
-            status_class, status_text = "dim", "Locked"
-
-        next_level_open = i + 1 < len(LEVELS) and LEVELS[i + 1] <= ACTIVE_LEVEL
-        step_class = "gm-rail-step seg-open" if next_level_open else "gm-rail-step"
-        card_side = "above" if i % 2 == 0 else "below"
-        card = (
-            f'<div class="gm-rail-card {card_side} {status_class}">'
-            f'<div class="gm-rail-lvl">LVL {level}</div>'
-            f'<div class="gm-rail-role">{role_label}</div>'
-            f'<div class="gm-rail-status">{status_text}</div>'
-            f'</div>'
+    with st.container(key="gm_onb_stairs"):
+        st.markdown(
+            f'<div class="gm-onb-stairs-head"><b>The KKNI ladder for digital product roles</b>'
+            f'<div class="gm-onb-legend">{legend}</div></div>',
+            unsafe_allow_html=True,
         )
-        stem = f'<div class="gm-rail-stem {card_side} {status_class}"></div>'
-        node = f'<div class="gm-rail-node {status_class}">{level}</div>'
-        # Built as ONE unbroken line (no blank lines mid-block) - Streamlit's
-        # markdown renderer only treats a run of HTML as raw markup for as
-        # long as it sees no blank line.
-        steps.append(f'<div class="{step_class}">{card}{stem}{node}</div>')
+        cols = st.columns(len(LEVELS), vertical_alignment="bottom")
+        for col, n in zip(cols, LEVELS):
+            status = _status(n, now_l, goal_l)
+            flag = {"now": "You are here", "goal": "Your goal"}.get(status) or ("Open today" if n == ACTIVE_LEVEL else "")
+            chosen = now_r if (now_r and n == now_l) else (goal_r if goal_l == n else None)
+            name = escape(chosen) if chosen else role_count_label(n)
+            height = 70 + (n - 2) * 31
+            # As many name lines as the stair has room for under its "L4 + flag"
+            # row (a flag usually wraps under the number, so budget a row for it).
+            lines = max(1, (height - 46 - (20 if flag else 0)) // 15)
+            sel = " sel" if n == browse else ""
+            flag_cls = status if status in ("now", "goal") else "open"
+            flag_html = f'<span class="gm-onb-flag {flag_cls}">{flag}</span>' if flag else ""
+            with col:
+                with st.container(key=f"gm_onb_st_{n}"):
+                    st.markdown(
+                        f'<div class="gm-onb-stair {status}{sel}" style="height:{height}px" title="{name}">'
+                        f'<span class="top"><b>L{n}</b>{flag_html}</span>'
+                        f'<span class="nm" style="-webkit-line-clamp:{lines}">{name}</span></div>',
+                        unsafe_allow_html=True,
+                    )
+                    if st.button(f"Level {n}", key=f"onb_stair_{n}"):
+                        ss.onb_browse_level = n
+                        st.rerun()
+        if now_l and goal_l:
+            climb_note = f"From {_label(now_l, now_r)} to {_label(goal_l, goal_r)}. Each level opens after the one below it."
+        else:
+            climb_note = "Mark your current role and your goal to see how many levels you climb."
+        st.markdown(
+            f'<div class="gm-onb-climb"><span class="chip">{_climb(now_l, goal_l)}</span>'
+            f'<span>{escape(climb_note)}</span></div>',
+            unsafe_allow_html=True,
+        )
 
-    # Only shown when it differs from ACTIVE_LEVEL - in the common default
-    # case (previewing from the real active level) there's no separate
-    # "current" marker anywhere on the ladder, so the legend entry for it
-    # would be pointing at nothing.
-    current_legend = (
-        '<span><i class="current"></i>You are here</span>'
-        if current_level != ACTIVE_LEVEL else ""
+    roles_col, path_col = st.columns([3, 2], gap="medium")
+    with roles_col:
+        _render_roles_panel(browse)
+    with path_col:
+        _render_path_card()
+
+
+def _render_roles_panel(level):
+    ss = st.session_state
+    if not level:
+        with st.container(key="gm_onb_roles"):
+            st.markdown(
+                '<div class="gm-onb-roles-head"><b>Pick a level on the ladder</b></div>'
+                '<span class="gm-onb-hint">Tap any stair from L2 to L9 to see its roles. Start wherever you are '
+                'today, then choose where you want to go.</span>',
+                unsafe_allow_html=True,
+            )
+        return
+
+    roles = get_roles_for_level(level)
+    if level == ACTIVE_LEVEL:
+        state, state_cls = "Available now", "open"
+    elif level < ACTIVE_LEVEL:
+        state, state_cls = "Below the open track", ""
+    else:
+        state, state_cls = f"Opens after Level {ACTIVE_LEVEL}", ""
+    # Preselect the role already marked on this level, if any; otherwise nothing.
+    marked = ss.onboarding_current_role if ss.onboarding_current_level == level else (
+        ss.onboarding_target_role if ss.onboarding_target_level == level else None)
+    index = roles.index(marked) if marked in roles else None
+
+    with st.container(key="gm_onb_roles"):
+        st.markdown(
+            f'<div class="gm-onb-roles-head"><b>Level {level} · {role_count_label(level)}</b>'
+            f'<span class="gm-onb-state {state_cls}">{state}</span></div>'
+            '<span class="gm-onb-hint">Pick a role, then mark it as your current role or your goal.</span>',
+            unsafe_allow_html=True,
+        )
+        role = st.radio("Roles at this level", roles, index=index, key=f"onb_role_radio_{level}",
+                        label_visibility="collapsed")
+        # A flex row via CSS, not st.columns: this panel already sits in a
+        # column, and Streamlit allows only one level of column nesting.
+        with st.container(key="gm_onb_marks"):
+            with st.container(key="onb_mark_current_wrap"):
+                if st.button("This is my current role", key="onb_mark_current", use_container_width=True,
+                             disabled=role is None):
+                    ss.onboarding_current_level, ss.onboarding_current_role = level, role
+                    st.rerun()
+            with st.container(key="onb_mark_goal_wrap"):
+                if st.button("Set as my goal", key="onb_mark_goal", type="primary", use_container_width=True,
+                             disabled=role is None):
+                    ss.onboarding_target_level, ss.onboarding_target_role = level, role
+                    st.rerun()
+
+
+def _render_path_card():
+    now_l, now_r, goal_l, goal_r = _marks()
+    steps = []
+    if not now_l:
+        steps.append(("open", "Now", "Not chosen yet",
+                      "Pick a level, choose a role, then This is my current role"))
+        if goal_l:
+            steps.append(("goal", "Goal", _label(goal_l, goal_r), "Where you want to go"))
+    else:
+        levels = list(range(now_l, goal_l + 1)) if goal_l and goal_l > now_l else \
+            [now_l] + ([goal_l] if goal_l and goal_l != now_l else [])
+        for i, n in enumerate(levels):
+            kind = "now" if i == 0 else ("goal" if i == len(levels) - 1 else "way")
+            if kind == "now":
+                steps.append(("now", "Now", _label(now_l, now_r), "Your current role"))
+            elif kind == "goal":
+                sub = f"Opens after the level{'s' if n - now_l > 1 else ''} below it" if n > now_l \
+                    else "A level below where you are"
+                steps.append(("goal", "Goal", _label(goal_l, goal_r), sub))
+            else:
+                steps.append(("way", "On the way", f"L{n} · {role_count_label(n)}", "A level you pass on the way"))
+    if not goal_l:
+        steps.append(("open", "Goal", "Not chosen yet", "Pick a level, choose a role, then Set as my goal"))
+
+    items = "".join(
+        f'<li class="{kind}"><span class="rail"><i></i>{"<s></s>" if i < len(steps) - 1 else ""}</span>'
+        f'<span class="txt"><span class="k">{kicker}</span><b>{escape(title)}</b><span class="s">{sub}</span></span></li>'
+        for i, (kind, kicker, title, sub) in enumerate(steps)
     )
     st.markdown(
-        '<div class="gm-rail-wrap">'
-        '<div class="gm-rail-legend">'
-        '<span><i class="open"></i>Open path</span>'
-        '<span><i class="goal"></i>Your goal</span>'
-        f'{current_legend}'
-        '<span><i class="locked"></i>Locked</span>'
-        '</div>'
-        f'<div class="gm-rail-row">{"".join(steps)}</div>'
+        '<div class="gm-onb-path">'
+        f'<div class="hd"><span class="k">Your path</span><span class="chip">{_climb(now_l, goal_l)}</span></div>'
+        f'<ol>{items}</ol>'
+        '<span class="foot">Your goal is saved to My Profile → Account. To change it later, open Onboarding again '
+        'from there.</span>'
         '</div>',
         unsafe_allow_html=True,
     )
 
 
-def _render_step_journey():
-    _dots(3)
-    units_result = get_all_units()
-    units = units_result.get("units", []) if units_result.get("success") else []
+# ----------------------------------------------------------------------
+# Step 3: the six units
+# ----------------------------------------------------------------------
+def _render_step_units():
+    result = get_all_units()
+    live = {}
+    if result.get("success"):
+        for u in result.get("units", []):
+            code = u.get("unit_code", "")
+            parts = code.split(".")
+            if len(parts) >= 3:
+                live[parts[-2]] = (code, u.get("title") or "")
 
-    st.markdown(f"### Your first milestone: Level {ACTIVE_LEVEL}")
-    st.write(
-        f"**{ACTIVE_ROLE}** breaks down into six SKKNI competency units. Finish "
-        f"these, and Level {ACTIVE_LEVEL + 1} opens next."
-    )
-
-    if units:
-        nodes = []
-        for i, unit in enumerate(units):
-            active = i == 0
-            classes = "gm-onb-node active" if active else "gm-onb-node"
-            lock = "" if active else '<div class="gm-onb-lock">🔒</div>'
-            unit_code = unit.get("unit_code", "")
-            title = unit.get("title") or unit_code
-            title_en = _unit_title_en(unit_code)
-            subtitle = f'<div class="gm-onb-lbl-en">{title_en}</div>' if title_en else ""
-            # Single unbroken line - see the comment in _render_ladder_preview
-            # on why a blank line mid-block breaks Streamlit's HTML rendering.
-            nodes.append(
-                f'<div class="{classes}">'
-                f'<div class="gm-onb-circ">{i + 1}</div>'
-                f'<div class="gm-onb-lbl">'
-                f'<div class="gm-onb-lbl-id">{title}</div>'
-                f'{subtitle}'
-                f'</div>'
-                f'{lock}'
-                f'</div>'
-            )
-        st.markdown(f'<div class="gm-onb-road">{"".join(nodes)}</div>', unsafe_allow_html=True)
-    else:
-        st.info("Unit list is temporarily unavailable — you'll see it on Learning Path.")
-
-    st.markdown("**How each unit works**")
+    bar = "".join(f'<i class="{"target" if lv == 4 else ""}"></i>' for lv in range(1, 7))
+    cards = []
+    for short, en, id_title in UNITS:
+        code, title = live.get(short, (short, id_title))
+        cards.append(
+            f'<article class="gm-onb-unit"><div class="row"><span class="code">{escape(code)}</span>'
+            f'<span class="tg">Target C4</span></div><b>{en}</b><span lang="id" class="id">{escape(title or id_title)}</span>'
+            f'<div class="bar" aria-hidden="true">{bar}</div><span class="cap">Measured in the Placement Test</span></article>'
+        )
     st.markdown(
-        """
-        <div class="gm-onb-loop">
-            <div class="gm-onb-lstep"><div class="gm-onb-ic">📝</div><div class="gm-onb-lbl">Mastery<br/>Measurement</div></div>
-            <div class="gm-onb-arr">→</div>
-            <div class="gm-onb-lstep"><div class="gm-onb-ic">📚</div><div class="gm-onb-lbl">Learn &amp;<br/>Practice</div></div>
-            <div class="gm-onb-arr">→</div>
-            <div class="gm-onb-lstep"><div class="gm-onb-ic">💬</div><div class="gm-onb-lbl">Reflect &amp;<br/>Discuss</div></div>
-            <div class="gm-onb-arr">→</div>
-            <div class="gm-onb-lstep"><div class="gm-onb-ic">🏁</div><div class="gm-onb-lbl">Post-Test</div></div>
-        </div>
-        <div class="gm-onb-legend">
-            <span><i style="background:var(--text-muted)"></i>Locked</span>
-            <span><i style="background:var(--accent)"></i>In progress</span>
-            <span><i style="background:var(--success)"></i>Mastered</span>
-        </div>
-        """,
+        '<section class="gm-onb-sec">'
+        f'<div class="gm-onb-head"><span class="gm-onb-kick">Your first milestone · Level {ACTIVE_LEVEL} · {ACTIVE_ROLE}</span>'
+        '<div role="heading" aria-level="1" class="gm-onb-h1">Six SKKNI units, one target each</div>'
+        f'<p>Every unit needs C4 (Analyse). The Placement Test fills these bars; finish all six and Level '
+        f'{ACTIVE_LEVEL + 1} opens next.</p></div>'
+        f'<div class="gm-onb-units">{"".join(cards)}</div></section>',
         unsafe_allow_html=True,
     )
 
-    st.write("")
-    c1, c2 = st.columns([1, 3])
-    with c1:
-        if st.button("← Back", use_container_width=True, key="onb_j_back"):
-            st.session_state.onboarding_step = 2
-            st.rerun()
-    with c2:
-        if st.button("Continue", type="primary", use_container_width=True, key="onb_j_continue"):
-            st.session_state.onboarding_step = 4
-            st.rerun()
+
+# ----------------------------------------------------------------------
+# Step 4: how it works (the loop)
+# ----------------------------------------------------------------------
+def _render_step_loop():
+    tools = "".join(f"<span>{t}</span>" for t in ("1 Read", "2 Practice", "3 Notes", "4 Reflect", "5 Discuss"))
+    st.markdown(
+        '<section class="gm-onb-sec">'
+        '<div class="gm-onb-head"><div role="heading" aria-level="1" class="gm-onb-h1">How you get every unit to target</div>'
+        '<p>A loop, not a fixed course. You always see which units are done and which still need work.</p></div>'
+        '<div class="gm-onb-flow">'
+        '<div class="box navy"><span class="k">1 · ONCE</span><b>Placement Test</b>'
+        '<span>36 questions. Your starting level on all six units.</span></div>'
+        '<span class="arr" aria-hidden="true">→</span>'
+        '<div class="box teal"><span class="k">2 · YOUR GAP ONLY</span><b>Learn and practise</b>'
+        f'<div class="tools">{tools}</div>'
+        '<span>Plus an assistant on every page that explains without giving away answers.</span></div>'
+        '<span class="arr" aria-hidden="true">→</span>'
+        '<div class="box navy"><span class="k">3 · WHEN PRACTICE IS AT TARGET</span><b>Post-Test</b>'
+        '<span>All six units again, to confirm.</span></div></div>'
+        '<div class="gm-onb-flow">'
+        '<div class="box reeval"><span class="ic"><svg width="22" height="22" viewBox="0 0 24 24" fill="none" '
+        'stroke="#0B1C2E" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">'
+        '<path d="M3 12a9 9 0 0 1 15.5-6.2L21 8"></path><path d="M21 3v5h-5"></path>'
+        '<path d="M21 12a9 9 0 0 1-15.5 6.2L3 16"></path><path d="M3 21v-5h5"></path></svg></span>'
+        '<span class="tx"><b>4 · Re-evaluation, until no gap is left</b><span>A unit still below target goes back '
+        'to Practice. When it reaches target there, a short re-evaluation checks just that unit (6 questions); '
+        'every other unit keeps its result. As many rounds as you need.</span></span></div>'
+        '<div class="box done"><span class="k">5 · DONE</span><b>Training complete</b>'
+        '<span>All six units at target. Data Analytics keeps your whole path.</span></div></div>'
+        '</section>',
+        unsafe_allow_html=True,
+    )
 
 
-def _render_step_building():
-    _dots(4)
-    target_role = st.session_state.onboarding_target_role
-    target_level = st.session_state.onboarding_target_level
-
-    headline = f"Building your path to<br/>{target_role}…" if target_role else "Building your first milestone…"
-
-    if target_role and target_level != ACTIVE_LEVEL:
-        route_html = f"""
-        <div class="gm-onb-route">
-            <div class="gm-onb-rnode"><div class="gm-onb-ic2">🖥️</div>{ACTIVE_ROLE}<br/><small>LVL {ACTIVE_LEVEL} · start</small></div>
-            <div class="gm-onb-rarr">→</div>
-            <div class="gm-onb-rnode goal"><div class="gm-onb-ic2">📈</div>{target_role}<br/><small>LVL {target_level} · goal</small></div>
-        </div>
-        """
-    elif target_role:
-        # Goal picked == the already-open starting level (Step 2 lets you
-        # select ACTIVE_LEVEL too) - a start->goal arrow between two
-        # identical nodes would just look broken, so show one node instead.
-        route_html = f"""
-        <div class="gm-onb-route">
-            <div class="gm-onb-rnode goal"><div class="gm-onb-ic2">🖥️</div>{ACTIVE_ROLE}<br/><small>LVL {ACTIVE_LEVEL} · your goal</small></div>
-        </div>
-        """
-    else:
-        route_html = f"""
-        <div class="gm-onb-route">
-            <div class="gm-onb-rnode"><div class="gm-onb-ic2">🖥️</div>{ACTIVE_ROLE}<br/><small>LVL {ACTIVE_LEVEL} · start</small></div>
-        </div>
-        """
-
-    html = f"""
-    <div style="font-family:'Montserrat',-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,Helvetica,Arial,sans-serif;">
-      <style>
-        .ring-wrap {{ display:flex; flex-direction:column; align-items:center; }}
-        .ring {{
-          --p:0; width:132px; height:132px; border-radius:50%;
-          background:conic-gradient(#1C7A4D calc(var(--p)*1%), #EFEFEA 0);
-          display:flex; align-items:center; justify-content:center; margin-bottom:18px; position:relative;
-        }}
-        .ring::after {{ content:""; position:absolute; inset:12px; border-radius:50%; background:#fff; box-shadow:inset 0 0 0 1px #EFEFEA; }}
-        .ring-pct {{ position:relative; z-index:1; font-size:28px; font-weight:800; color:#1C2127; display:flex; align-items:baseline; }}
-        .ring-pct .sign {{ font-size:14px; font-weight:700; color:#6B6F76; margin-left:2px; }}
-        .build-h {{ font-size:16.5px; font-weight:700; text-align:center; margin:0 0 16px; color:#1C2127; line-height:1.35; }}
-        .build-line {{ font-size:12.5px; color:#6B6F76; display:flex; align-items:center; gap:8px; padding:6px 0; opacity:0; transform:translateY(6px); }}
-        .build-line .chk {{ color:#1C7A4D; font-weight:700; flex:none; width:14px; }}
-        .build-line.play {{ animation:mb-in .5s ease forwards; }}
-        @keyframes mb-in {{ to {{ opacity:1; transform:translateY(0); }} }}
-        .gm-onb-route {{ display:flex; align-items:center; justify-content:center; gap:12px; border-top:1px dashed #E3E3DE; padding-top:14px; margin-top:2px; }}
-        .gm-onb-rnode {{ display:flex; flex-direction:column; align-items:center; gap:4px; font-size:10.5px; font-weight:700; color:#1C2127; text-align:center; line-height:1.2; }}
-        .gm-onb-ic2 {{ width:34px; height:34px; border-radius:10px; background:#EFEFEA; display:flex; align-items:center; justify-content:center; font-size:15px; }}
-        .gm-onb-rnode.goal .gm-onb-ic2 {{ background:#FFF4CC; box-shadow:0 0 0 2px #FFC600; }}
-        .gm-onb-rnode small {{ font-weight:600; color:#959A9F; font-size:9px; }}
-        .gm-onb-rarr {{ color:#959A9F; font-size:14px; }}
-      </style>
-      <div class="ring-wrap">
-        <div class="ring" id="ring"><div class="ring-pct"><span id="pct">0</span><span class="sign">%</span></div></div>
-      </div>
-      <div class="build-h">{headline}</div>
-      <div>
-        <div class="build-line" id="l1"><span class="chk">✓</span>Mapping your SKKNI competencies</div>
-        <div class="build-line" id="l2"><span class="chk">✓</span>Sequencing Unit 1 — UI Implementation</div>
-        <div class="build-line" id="l3"><span class="chk">✓</span>Calibrating your Mastery Measurement</div>
-      </div>
-      {route_html}
-    </div>
-    <script>
-      (function(){{
-        var reduce = window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
-        var ring = document.getElementById('ring');
-        var pct = document.getElementById('pct');
-        var lines = [document.getElementById('l1'), document.getElementById('l2'), document.getElementById('l3')];
-        function finish() {{
-          ring.style.setProperty('--p', 100);
-          pct.textContent = '100';
-          lines.forEach(function(l) {{ l.classList.add('play'); }});
-        }}
-        if (reduce) {{ finish(); }}
-        else {{
-          var dur = 1600, t0 = null;
-          function step(ts) {{
-            if (!t0) t0 = ts;
-            var p = Math.min(1, (ts - t0) / dur);
-            var val = Math.round(p * 100);
-            ring.style.setProperty('--p', val);
-            pct.textContent = val;
-            if (p < 1) requestAnimationFrame(step);
-          }}
-          requestAnimationFrame(step);
-          lines.forEach(function(l, i) {{ setTimeout(function() {{ l.classList.add('play'); }}, 350 + i * 420); }});
-        }}
-      }})();
-    </script>
-    """
-    components.html(html, height=430)
-
-    c1, c2 = st.columns([1, 3])
-    with c1:
-        if st.button("← Back", use_container_width=True, key="onb_b_back"):
-            st.session_state.onboarding_step = 3
-            st.rerun()
-    with c2:
-        if st.button("Continue", type="primary", use_container_width=True, key="onb_b_continue"):
-            st.session_state.onboarding_step = 5
-            st.rerun()
-
-
+# ----------------------------------------------------------------------
+# Step 5: ready
+# ----------------------------------------------------------------------
 def _render_step_ready():
-    _dots(5)
-    first_name = (st.session_state.get("user_name") or "there").split(" ")[0]
-    target_role = st.session_state.onboarding_target_role
-    target_level = st.session_state.onboarding_target_level
+    ss = st.session_state
+    target_role, target_level = ss.onboarding_target_role, ss.onboarding_target_level
+    goal = escape(_label(target_level, target_role)) if target_role else \
+        "Not chosen yet <em>· you can set it later in My Profile → Account</em>"
+    checks = [
+        ("ok", "✓", f"<b>Track:</b> Level {ACTIVE_LEVEL} · {ACTIVE_ROLE}"),
+        ("ok" if target_role else "", "✓" if target_role else "–", f"<b>Goal:</b> {goal}"),
+        ("", str(len(UNITS)), f"<b>Units to measure:</b> {UNIT_SHORTS}"),
+    ]
+    rows = "".join(f'<li><span class="tick {c}">{m}</span><span>{t}</span></li>' for c, m, t in checks)
 
-    st.markdown(
-        '<div style="text-align:center;font-size:40px;">🏅</div>',
-        unsafe_allow_html=True,
-    )
-    st.markdown(f"<h3 style='text-align:center;'>You're all set, {first_name}!</h3>", unsafe_allow_html=True)
-    st.markdown("<p style='text-align:center;color:var(--text-muted);'>Here's what's ready:</p>", unsafe_allow_html=True)
-
-    checks = []
-    if target_role:
-        checks.append(f"Career goal set — {target_role}, Level {target_level}")
-    checks.append(f"Ladder unlocked from Level {ACTIVE_LEVEL} — {ACTIVE_ROLE}")
-
-    st.markdown(
-        "".join(
-            f'<div class="gm-onb-check"><span class="gm-onb-tick">✓</span>{c}</div>' for c in checks
-        ),
-        unsafe_allow_html=True,
-    )
-
-    st.write("")
-    c1, c2 = st.columns([1, 3])
-    with c1:
-        if st.button("← Back", use_container_width=True, key="onb_r_back"):
-            st.session_state.onboarding_step = 4
-            st.rerun()
-    with c2:
-        if st.button("Start Mastery Measurement →", type="primary", use_container_width=True, key="onb_r_test"):
-            _finish_onboarding("test", target_role, target_level)
-    if st.button("Explore Dashboard First", use_container_width=True, key="onb_r_profile"):
-        _finish_onboarding("profile", target_role, target_level)
-
-    st.markdown(
-        "<p style='text-align:center;color:var(--text-muted);font-size:12px;margin-top:10px;'>"
-        "You can revisit this journey map anytime from Learning Path.</p>",
-        unsafe_allow_html=True,
-    )
+    left, right = st.columns([3, 2], gap="medium")
+    with left:
+        st.markdown(
+            f'<div class="gm-onb-head"><div role="heading" aria-level="1" class="gm-onb-h1">You\'re all set, {_first_name()}</div>'
+            '<p>One last step before your path is personal: the Placement Test.</p></div>'
+            f'<ul class="gm-onb-checks">{rows}</ul>',
+            unsafe_allow_html=True,
+        )
+    with right:
+        with st.container(key="gm_onb_go"):
+            stats = "".join(
+                f'<div><b>{v}</b><span>{t}</span></div>'
+                for v, t in (("36", "questions, 6 per unit"), ("No", "time limit"),
+                             ("Once", "it is not retaken"), ("C1–C6", "one per level"))
+            )
+            st.markdown(
+                '<span class="gm-onb-go-k">Next · Placement Test</span>'
+                '<b class="gm-onb-go-t">Find your starting level</b>'
+                f'<div class="gm-onb-stats">{stats}</div>',
+                unsafe_allow_html=True,
+            )
+            if st.button("Start the Placement Test", key="onb_r_test", type="primary", use_container_width=True):
+                _finish_onboarding("test", target_role, target_level)
+            if st.button("Explore the dashboard first", key="onb_r_profile", use_container_width=True):
+                _finish_onboarding("profile", target_role, target_level)
 
 
-st.markdown('<div class="gm-onb-wrap">', unsafe_allow_html=True)
-render_brand(auth_style=True)
-
-with st.container(border=True):
-    _step = st.session_state.onboarding_step
-    if _step == 1:
-        _render_step_welcome()
-    elif _step == 2:
-        _render_step_path()
-    elif _step == 3:
-        _render_step_journey()
-    elif _step == 4:
-        _render_step_building()
-    else:
-        _render_step_ready()
-
-st.markdown('</div>', unsafe_allow_html=True)
+# ----------------------------------------------------------------------
+# Page
+# ----------------------------------------------------------------------
+_step = min(len(STEPS), max(1, int(st.session_state.onboarding_step or 1)))
+st.markdown('<span class="gm-onb-page"></span>', unsafe_allow_html=True)
+_side, _main = st.columns([1, 2.9], gap="large")
+with _side:
+    _render_side(_step)
+with _main:
+    with st.container(key="gm_onb_main"):
+        _render_topbar(_step)
+        {
+            1: _render_step_welcome,
+            2: _render_step_path,
+            3: _render_step_units,
+            4: _render_step_loop,
+            5: _render_step_ready,
+        }[_step]()
+        _render_nav(_step)

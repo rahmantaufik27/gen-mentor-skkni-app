@@ -91,6 +91,11 @@ def _render_material_list(materials: list, key_prefix: str, show_status: bool, s
                 _render_material_card(row[offset], key_prefix, row_start + offset, show_status, saved_ids, read_ids)
 
 
+def _the(label: str) -> str:
+    """'the Post-Test', but 'Re-evaluation 2': a numbered evaluation takes no article."""
+    return label if (label or "").startswith("Re-evaluation") else f"the {label}"
+
+
 def _read_date(iso) -> str:
     try:
         from datetime import datetime
@@ -131,10 +136,16 @@ def _render_material_card(material: dict, key_prefix: str, idx: int, show_status
 
         parts = []
         if show_status:
-            status = material.get("mastery_status", "Remedial")
-            kind = "ok" if status == "Mastered" else "gap"
-            parts.append(f"<div class='gm-mc-dot {kind}'></div><div class='gm-mc-status {kind}'>{escape(status)}</div>"
-                         f"<div>· target {escape(str(material.get('target_level', '-')))}</div>")
+            target = escape(str(material.get("target_level") or "C4"))
+            if material.get("practice_reached"):
+                reached = escape(str(material.get("practice_level") or "target"))
+                confirm = escape(material.get("_confirm_in") or "the next evaluation")
+                parts.append(f"<div class='gm-mc-dot ready'></div><div class='gm-mc-status ready'>Reached {reached} in "
+                             f"Practice</div><div>· confirm in {confirm}</div>")
+            else:
+                level = escape(str(material.get("unit_mastery_level") or "no level"))
+                parts.append(f"<div class='gm-mc-dot gap'></div><div class='gm-mc-status gap'>Below target</div>"
+                             f"<div>· {level} of {target}</div>")
         if is_read:
             when = _read_date(read_ids.get(source_id))
             parts.append(f"<div>{'·' if show_status else ''}</div><div class='gm-mc-read'>✓ Read{' on ' + when if when else ''}</div>")
@@ -178,6 +189,54 @@ def _render_material_card(material: dict, key_prefix: str, idx: int, show_status
                 st.rerun()
 
 
+def _render_recommended_banner(result: dict, context: dict):
+    """Why these materials: the units still below target after the latest evaluation, which of them
+    already reached target in Practice, and what opens next (backend MaterialsService.get_recommended_materials)."""
+    gap, reached = context.get("gap") or [], context.get("reached") or []
+    after, nxt = context.get("after") or "Pre-Test", context.get("next") or "Post-Test"
+    the_next = f"the {nxt}" if nxt == "Post-Test" else nxt  # "the Post-Test", but "Re-evaluation 2"
+    The_next = the_next[0].upper() + the_next[1:]
+    button = None
+    if result.get("all_mastered"):
+        tone = "green"
+        if context.get("training_complete"):
+            title = "Training complete: every unit is at target"
+            text = ("Nothing is recommended any more. The All Materials tab stays open if you want to go past your "
+                    "target or revisit a unit.")
+        else:
+            title = f"Every unit is at target after {_the(after)}"
+            text = f"Nothing is recommended for now. {The_next} confirms it; All Materials stays open."
+    elif not gap:
+        return
+    else:
+        tone = "white"
+        names = " and ".join(gap) if len(gap) <= 2 else ", ".join(gap)
+        one = len(gap) == 1
+        if reached and set(reached) == set(gap):
+            title = f"All {len(gap)} units reached target in Practice" if len(gap) > 2 else f"{names} reached target in Practice"
+            if context.get("next_open"):
+                text = (f"{The_next} is open. Have a quick look at these materials, then take it: it checks "
+                        + ("all six units." if nxt == "Post-Test" else f"only {names}."))
+                button = ("Go to the Test", "test")
+            else:
+                text = f"{The_next} confirms it. Have a quick look at these materials first."
+        else:
+            title = f"{len(gap)} unit{'' if one else 's'} {'is' if one else 'are'} still below target after {_the(after)}"
+            waiting = [u for u in gap if u not in reached]
+            text = f"Showing only {'its' if one else 'their'} materials."
+            if reached:
+                text += (f" {' and '.join(reached)} already reached target in Practice; {the_next} opens when "
+                         f"{' and '.join(waiting)} {'does' if len(waiting) == 1 else 'do'} too.")
+            else:
+                text += (f" {The_next} opens when {'it reaches' if one else 'they reach'} target in Practice.")
+    with st.container(key=f"gm_rm_banner_{tone}"):
+        st.markdown(f'<div class="gm-rm-banner"><b>{escape(title)}</b><span>{escape(text)}</span></div>',
+                    unsafe_allow_html=True)
+        if button and st.button(button[0], key="gm_rm_banner_btn", type="primary"):
+            st.session_state.current_page = button[1]
+            st.rerun()
+
+
 def render_reading_materials():
     """Render the Reading Materials learning method: recommended + all materials, with an inline viewer."""
     # Which materials the user has already saved to Notes - fetched once per
@@ -200,14 +259,19 @@ def render_reading_materials():
         result = get_recommended_materials()
         if not result.get("success"):
             st.error(f"Failed to load recommended materials: {result.get('error', 'Unknown error')}")
-        elif result.get("all_mastered"):
-            st.success("🎉 All units are currently Mastered! Check out All Materials to keep learning.")
         else:
+            context = result.get("context") or {}
+            _render_recommended_banner(result, context)
             materials = result.get("materials", [])
-            if not materials:
-                st.info("No recommended materials found for your current gaps yet.")
-            else:
+            if materials:
+                for m in materials:
+                    m["_confirm_in"] = context.get("next")
                 _render_material_list(materials, key_prefix="rec", show_status=True, saved_ids=saved_ids, read_ids=read_ids)
+                if context.get("at_target"):
+                    st.markdown(f'<div class="gm-rm-kept">Units already at target ({", ".join(context["at_target"])}) are '
+                                'not recommended; their materials stay under All Materials.</div>', unsafe_allow_html=True)
+            elif not result.get("all_mastered"):
+                st.info("No recommended materials found for your current gaps yet.")
 
     with tab_all:
         result = get_all_materials()

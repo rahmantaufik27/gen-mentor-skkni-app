@@ -2,12 +2,12 @@
 Learning Path module.
 
 LEARNING_METHODS is the single source of truth for the Learning Path
-sub-features (Reading Materials, Practice with Generative Questions, Cue
-Questions, Key Points, Reflection Learning, Discussion): their sidebar
+sub-features (Reading Materials, Practice with Generative Questions, Notes,
+Reflection Learning, Discussion - in learning-cycle order): their sidebar
 labels/grouping (via get_learning_path_submenu()) and their render
 functions. Each method is its own dedicated full page
-(pages/reading_materials.py, pages/practice.py, pages/cue_questions.py,
-pages/key_points.py, pages/reflection_learning.py, pages/discussion.py)
+(pages/reading_materials.py, pages/practice.py, pages/notes.py,
+pages/reflection_learning.py, pages/discussion.py)
 rather than content switched inside Learning Path - Learning Path itself is
 a separate landing page (pages/learning_path.py).
 
@@ -18,12 +18,11 @@ pages/learner_profile.py), specifically so it can proactively surface a
 nudge no matter what page the learner is on, not just when they happen to
 open a dedicated chat menu.
 
-Cue Questions and Key Points share "group": "notes", which
-get_learning_path_submenu() nests into one "Notes" entry - rendered by
-utils/theme.py::render_sidebar_nav() as an expandable/dropdown submenu
-(st.expander) rather than two flat sidebar buttons. Each is still its own
-page/current_page value exactly like every other entry - only the sidebar
-presentation is nested.
+Notes is the Cornell notebook (components/notebook.py). It replaced the
+former Cue Questions and Key Points pages, which used to be nested under a
+"Notes" group; entries can still share a "group" to be nested into one
+expandable submenu entry (utils/theme.py::render_sidebar_nav), though none
+does today.
 
 Practice's Start button is enabled/disabled based on Test eligibility - see
 utils/gating.py (components/practice.py enforces it; the menu entry itself
@@ -38,26 +37,25 @@ routing - no changes needed to the other methods or to the sidebar.
 
 from components.reading_materials import render_reading_materials
 from components.practice import render_practice
-from components.cue_questions import render_cue_questions
-from components.key_points import render_key_points
+from components.notebook import render_notebook
 from components.reflection_learning import render_reflection_learning
 from components.discussion import render_discussion
 
 
 LEARNING_METHODS = {
     "reading_materials": {"label": "Reading Materials", "render": render_reading_materials},
-    "practice": {"label": "Practice with Generative Questions", "render": render_practice},
-    "cue_questions": {"label": "Cue Questions", "render": render_cue_questions, "group": "notes"},
-    "key_points": {"label": "Key Points", "render": render_key_points, "group": "notes"},
+    "practice": {"label": "Practice", "render": render_practice},
+    # Cornell notebook - replaces the former Cue Questions / Key Points pages
+    "notes": {"label": "Notes", "render": render_notebook},
     "reflection_learning": {"label": "Reflection Learning", "render": render_reflection_learning},
     "discussion": {"label": "Discussion", "render": render_discussion},
 }
 
 # Label shown for the sidebar group that nests entries sharing a "group" key
-# (currently just "notes" -> Cue Questions / Key Points). See
+# (no entry uses a group today; Notes used to be one). See
 # render_sidebar_nav in utils/theme.py for how groups render as an
 # expandable/dropdown submenu.
-GROUP_LABELS = {"notes": "Notes"}
+GROUP_LABELS = {}
 
 
 def get_learning_path_submenu() -> list:

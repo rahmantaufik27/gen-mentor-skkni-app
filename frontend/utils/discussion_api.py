@@ -3,23 +3,26 @@ Unit Discussion API utilities for frontend integration.
 
 Thin httpx wrappers around the backend's /api/discussions/* endpoints,
 matching the {"success": bool, ...}-never-raises convention used by the
-other api utils (see utils/free_notes_api.py for the same pattern).
+other api utils (see utils/notebook_api.py for the same pattern).
 """
 
-import httpx
+from utils import api_http as httpx  # adds the learner API token
 import streamlit as st
 from config import backend_endpoint
 
 _TIMEOUT = 20
 
 
-def list_discussion_posts(unit_code: str, material_id: str = None) -> dict:
+def list_discussion_posts(unit_code: str, material_id: str = None, all_topics: bool = False) -> dict:
     """List every post (with nested replies) for one unit's general
     discussion, or - if material_id is given - just that material's
-    thread within the unit."""
+    thread within the unit; all_topics=True returns every thread of the unit.
+    Each post carries title, kind, helpful and helped_by_me."""
     try:
         params = {"unit_code": unit_code}
-        if material_id:
+        if all_topics:
+            params["all_topics"] = "1"
+        elif material_id:
             params["material_id"] = material_id
         response = httpx.get(f"{backend_endpoint}api/discussions", params=params, timeout=_TIMEOUT)
         if response.status_code == 200:
@@ -32,6 +35,7 @@ def list_discussion_posts(unit_code: str, material_id: str = None) -> dict:
 def create_discussion_post(
     unit_code: str, body: str, parent_post_id: str = None,
     material_id: str = None, material_title: str = None,
+    title: str = None, kind: str = None,
 ) -> dict:
     """Create a top-level post, or a reply when parent_post_id is given -
     in the unit's general discussion, or scoped to one material when
@@ -46,6 +50,10 @@ def create_discussion_post(
         if material_id:
             payload["material_id"] = material_id
             payload["material_title"] = material_title
+        if title:
+            payload["title"] = title
+        if kind:
+            payload["kind"] = kind
         response = httpx.post(f"{backend_endpoint}api/discussions", json=payload, timeout=_TIMEOUT)
         if response.status_code == 200:
             return response.json()
@@ -118,5 +126,28 @@ def delete_discussion_post(post_id: str) -> dict:
         if response.status_code == 200:
             return response.json()
         return {"success": False, "error": f"Status code: {response.status_code}"}
+    except Exception as e:
+        return {"success": False, "error": str(e)}
+
+
+def get_thread_counts() -> dict:
+    """Threads (not replies) per unit: {"counts": {unit_code: n}}."""
+    try:
+        response = httpx.get(f"{backend_endpoint}api/discussions/counts", params={"threads": "1"}, timeout=_TIMEOUT)
+        if response.status_code == 200:
+            return response.json()
+        return {"success": False, "error": f"Status code: {response.status_code}"}
+    except Exception as e:
+        return {"success": False, "error": str(e)}
+
+
+def toggle_helpful(post_id: str) -> dict:
+    """Mark / unmark a reply as helpful. Returns {"helpful": n, "helped_by_me": bool}."""
+    try:
+        response = httpx.post(f"{backend_endpoint}api/discussions/helpful", json={"post_id": post_id}, timeout=_TIMEOUT)
+        try:
+            return response.json()
+        except Exception:
+            return {"success": False, "error": f"Status code: {response.status_code}"}
     except Exception as e:
         return {"success": False, "error": str(e)}

@@ -1,4 +1,24 @@
+"""
+Material detail (Reading Materials -> one material).
+
+  - Subtopics of the unit on the left (listed once per unit, shared). Each
+    shows whether its material exists and the learner's "For you" state.
+  - The selected subtopic on the right:
+      * no material yet: one Generate button. It writes the shared material
+        (once, for every learner) and then the learner's For you part.
+      * material exists: the learner's "For you" box (why it matters for
+        their role and goal, what to watch for from their Practice, one
+        exercise at their level), written on request, saved, marked out of
+        date after a new Test or Practice; then the shared material.
+  - The slide deck below, as before.
+
+Backed by /api/materials/* (utils/materials_api.py; For you:
+backend/services/personal_material_service.py).
+"""
+
 import re
+import time
+from html import escape
 
 import streamlit as st
 import streamlit.components.v1 as components
@@ -8,7 +28,15 @@ from utils.materials_api import (
     get_all_materials,
     list_subtopics,
     material_source_id,
+    get_subtopic_status,
+    get_for_you,
+    write_for_you,
 )
+from utils.notes_api import SOURCE_MATERIAL
+from components.notes import render_save_button
+from components.chatbot_widget import ask_about
+
+_TTL = 60  # seconds the status / For you of a page visit are reused across clicks
 
 
 def _to_embed_url(url: str) -> str:
@@ -31,8 +59,199 @@ def _to_embed_url(url: str) -> str:
     return url
 
 
+# ============================================================================
+# cached reads (per session, short-lived; anything that writes clears them)
+# ============================================================================
+
+def _cached(key, loader):
+    store = st.session_state.setdefault("md_cache", {})
+    hit = store.get(key)
+    if hit and time.time() - hit[0] < _TTL:
+        return hit[1]
+    value = loader()
+    store[key] = (time.time(), value)
+    return value
+
+
+def _forget(*keys):
+    store = st.session_state.setdefault("md_cache", {})
+    for k in keys:
+        store.pop(k, None)
+
+
+def _status(unit_code):
+    return _cached(("status", unit_code), lambda: get_subtopic_status(unit_code))
+
+
+def _for_you(unit_code, idx):
+    return _cached(("fy", unit_code, idx), lambda: get_for_you(unit_code, idx))
+
+
+def _material(unit_code, competency_name, idx, title):
+    # the shared material: a cache hit on the backend, no LLM call
+    return _cached(("mat", unit_code, idx), lambda: generate_subtopic_material(unit_code, competency_name, idx, title))
+
+
+# ============================================================================
+# pieces
+# ============================================================================
+
+def _chips(has_base: bool, mine: str) -> str:
+    base = ('<span class="b on">Material ready</span>' if has_base else '<span class="b">Not generated</span>')
+    mine_html = {"ready": '<span class="m on">For you ✓</span>',
+                 "old": '<span class="m old">For you: out of date</span>'}.get(mine, '<span class="m">For you: not yet</span>')
+    return f'<div class="gm-md-chips">{base}{mine_html}</div>'
+
+
+def _subtopic_nav(subtopics, base, mine, sel, sel_key):
+    with st.container(key="gm_md_nav"):
+        st.markdown('<div class="gm-md-nav-k">Subtopics</div>', unsafe_allow_html=True)
+        for sub in subtopics:
+            idx = sub.get("index")
+            with st.container(key=f"gm_md_sub_{idx}{'_on' if idx == sel else ''}"):
+                if st.button(f"{idx + 1}. {sub.get('title', f'Subtopik {idx + 1}')}", key=f"gm_md_pick_{idx}",
+                             use_container_width=True):
+                    st.session_state[sel_key] = idx
+                    st.rerun()
+                st.markdown(_chips(idx in base, mine.get(str(idx), "")), unsafe_allow_html=True)
+        st.markdown('<div class="gm-md-nav-s">The material is the same for every learner and written once. '
+                    '“For you” is a short part written for you.</div>', unsafe_allow_html=True)
+
+
+def _generate_card(unit_code, competency_name, idx, title):
+    with st.container(key="gm_md_gen"):
+        st.markdown(f'<span class="gm-md-tag">Not generated yet</span><h2 class="gm-md-h2" lang="id">{escape(title)}</h2>'
+                    '<p class="gm-md-p">Nobody has opened this subtopic yet. Generate writes the material from the '
+                    'unit\'s reference texts, then a short “For you” part for you.</p>', unsafe_allow_html=True)
+        progress = st.empty()
+        if st.button("Generate", key="gm_md_generate", type="primary"):
+            progress.markdown('<div class="gm-md-steps"><div class="on">1 of 2 · Writing the material… about a minute</div>'
+                              '<div>2 of 2 · Your “For you” part</div></div>', unsafe_allow_html=True)
+            result = generate_subtopic_material(unit_code, competency_name, idx, title)
+            if not result.get("success"):
+                progress.error(result.get("error", "Could not generate the material."))
+                return
+            _forget(("mat", unit_code, idx), ("status", unit_code))
+            progress.markdown('<div class="gm-md-steps"><div class="done">1 of 2 · Material written</div>'
+                              '<div class="on">2 of 2 · Writing your “For you” part… about 20 seconds</div></div>',
+                              unsafe_allow_html=True)
+            fy = write_for_you(unit_code, idx)
+            _forget(("fy", unit_code, idx), ("status", unit_code))
+            if not fy.get("success"):
+                st.session_state.md_error = fy.get("error", "Could not write your part.")
+            st.rerun()
+        st.markdown('<div class="gm-md-note">About a minute for the material (once, then every learner gets it at '
+                    'once) and about 20 seconds for your part.</div>', unsafe_allow_html=True)
+
+
+def _basis_chips(basis: dict) -> str:
+    chips = [f'<span class="role">{escape(basis.get("role") or "")}</span>']
+    level, target = basis.get("level"), basis.get("target") or "C4"
+    chips.append(f'<span class="lv">{escape(f"Level {level} → {target}" if level else f"Not tested yet · target {target}")}</span>')
+    if basis.get("mistake_count"):
+        n = basis["mistake_count"]
+        date = basis.get("mistake_date") or ""
+        try:
+            date = time.strftime("%d %b", time.strptime(date, "%Y-%m-%d")).lstrip("0")
+        except ValueError:
+            pass
+        chips.append(f'<span class="pr">{n} Practice mistake{"s" if n != 1 else ""} · {escape(date)}</span>')
+    if basis.get("goal"):
+        chips.append(f'<span class="gl">Goal: “{escape(basis["goal"])}”</span>')
+    return '<div class="gm-md-basis"><b>Based on:</b>' + "".join(chips) + "</div>"
+
+
+def _write(unit_code, idx, label):
+    with st.spinner(label):
+        result = write_for_you(unit_code, idx)
+    _forget(("fy", unit_code, idx), ("status", unit_code))
+    if not result.get("success"):
+        st.session_state.md_error = result.get("error", "Could not write your part.")
+    st.rerun()
+
+
+def _for_you_box(unit_code, idx, title):
+    res = _for_you(unit_code, idx)
+    fy = res.get("for_you") if res.get("success") else None
+    with st.container(key="gm_md_fy"):
+        if not fy:
+            st.markdown('<span class="gm-md-tag fy">For you · not written yet</span>'
+                        '<div class="gm-md-fy-s">A short part for you: why this matters for your role, what to watch '
+                        'for from your Practice, and one exercise at your level.</div>', unsafe_allow_html=True)
+            if st.button("Write it for me · ~20 s", key="gm_md_write", type="primary"):
+                _write(unit_code, idx, "Writing your part… about 20 seconds.")
+            return
+        c, basis = fy.get("content") or {}, fy.get("basis") or {}
+        if fy.get("stale"):
+            st.markdown('<div class="gm-md-stale">Written before your latest Test or Practice: your level or mistakes '
+                        'have changed since.</div>', unsafe_allow_html=True)
+            if st.button("Update for my level · ~20 s", key="gm_md_update", type="primary"):
+                _write(unit_code, idx, "Updating your part… about 20 seconds.")
+        written = (fy.get("created_at") or "")[:10]
+        try:
+            written = time.strftime("%d %b", time.strptime(written, "%Y-%m-%d")).lstrip("0")
+        except ValueError:
+            pass
+        st.markdown(f'<span class="gm-md-tag fy">For you · {escape(written)}</span>'
+                    f'<h2 class="gm-md-h2" lang="id">{escape(title)}, untukmu</h2>' + _basis_chips(basis),
+                    unsafe_allow_html=True)
+        hide_key = f"md_fy_hidden_{unit_code}_{idx}"
+        with st.container(key="gm_md_btns_fytop"):
+            if st.button("Show" if st.session_state.get(hide_key) else "Hide", key="gm_md_fy_toggle"):
+                st.session_state[hide_key] = not st.session_state.get(hide_key)
+                st.rerun()
+            if st.button("Rewrite", key="gm_md_rewrite"):
+                _write(unit_code, idx, "Rewriting your part… about 20 seconds.")
+        if st.session_state.get(hide_key):
+            return
+        watch_label = "Watch for this · from your Practice" if c.get("from_practice") else "Watch for this"
+        st.markdown(
+            '<div class="gm-md-fy-grid" lang="id">'
+            f'<div class="c why"><b>Why it matters for you</b><span>{escape(c.get("why") or "")}</span></div>'
+            f'<div class="c watch"><b>{watch_label}</b><span>{escape(c.get("watch") or "")}</span></div>'
+            f'<div class="c task"><b>Practice at your level · {escape(c.get("task_level") or "")} '
+            f'{escape(c.get("task_level_name") or "")}</b><span>{escape(c.get("task") or "")}</span></div></div>'
+            '<div class="gm-md-fy-foot">Saved for you. Marked out of date after your next Test or Practice if your '
+            'level or mistakes change.</div>', unsafe_allow_html=True)
+        with st.container(key="gm_md_btns_fy"):
+            snapshot = (f"For you · {title}\n\nWhy it matters: {c.get('why', '')}\n\nWatch for: {c.get('watch', '')}\n\n"
+                        f"Exercise ({c.get('task_level', '')}): {c.get('task', '')}")
+            render_save_button(SOURCE_MATERIAL, f"foryou|{unit_code}|{idx}", snapshot, title=f"For you · {title}",
+                               source_ref={"title": f"For you · {title}", "type": "for you", "unit_code": unit_code},
+                               key=f"gm_md_fy_note_{idx}", use_container_width=False)
+            if st.button("Ask the assistant", key="gm_md_fy_ask"):
+                ask_about(f"Bantu saya mengerjakan latihan ini dari materi \"{title}\" tanpa memberi jawabannya "
+                          f"langsung: {c.get('task', '')}", label="Help me with my For you exercise")
+                st.rerun()
+
+
+def _material_card(unit_code, competency_name, idx, title):
+    result = _material(unit_code, competency_name, idx, title)
+    with st.container(key="gm_md_mat"):
+        st.markdown(f'<div class="gm-md-mat-h"><div><span class="gm-md-tag">Material · the same for every learner</span>'
+                    f'<h2 class="gm-md-h2" lang="id">{escape(title)}</h2></div>'
+                    '<span class="s">Generated once from the unit\'s reference texts</span></div>', unsafe_allow_html=True)
+        if not result.get("success", True) or not result.get("material"):
+            st.error(result.get("error", "Could not load the material."))
+            return
+        text = result["material"]
+        blocks = [b for b in re.split(r"\n\s*\n", text) if b.strip()]
+        full_key = f"md_full_{unit_code}_{idx}"
+        show_all = st.session_state.get(full_key) or len(blocks) <= 3
+        with st.container(key="gm_md_mat_body"):
+            st.markdown(text if show_all else "\n\n".join(blocks[:3]))
+            if len(blocks) > 3:
+                if st.button("Show less" if st.session_state.get(full_key) else "Show the full material", key="gm_md_full"):
+                    st.session_state[full_key] = not st.session_state.get(full_key)
+                    st.rerun()
+
+
+# ============================================================================
+# page
+# ============================================================================
+
 def render_material_detail():
-    if st.button("Back to Reading Materials", key="material_detail_back"):
+    if st.button("← Reading Materials", key="material_detail_back"):
         if "material_id" in st.query_params:
             del st.query_params["material_id"]
         st.session_state.current_page = "reading_materials"
@@ -45,94 +264,62 @@ def render_material_detail():
 
     with st.spinner("Loading material..."):
         result = get_all_materials()
-
     if not result.get("success"):
         st.error(f"Failed to load material: {result.get('error', 'Unknown error')}")
         return
-
-    material = next(
-        (item for item in result.get("materials", []) if material_source_id(item) == material_id),
-        None,
-    )
+    material = next((item for item in result.get("materials", []) if material_source_id(item) == material_id), None)
     if material is None:
         st.error("This material could not be found.")
         return
 
-    material_type = str(material.get("type", "-")).title()
-    st.subheader(material.get("title", "Untitled"))
-    st.caption(f"Unit: {material.get('unit_code', '-')} · Type: {material_type}")
-
     unit_code = material.get("unit_code", "")
     competency_name = material.get("competency_name", "")
-    print("unit_code:", unit_code, "competency_name:", competency_name)
+    st.markdown(f'<div class="gm-md-page"></div><div class="gm-md-head"><div class="k"><code>{escape(unit_code or "-")}</code> · '
+                f'{escape(competency_name or "")}</div><h1>{escape(material.get("title", "Untitled"))}</h1></div>',
+                unsafe_allow_html=True)
 
-    # Subtopic generation sits ABOVE the slide viewer, not below it - this
-    # is the thing a learner actually comes to this page to use, so it
-    # shouldn't require scrolling past a 600px iframe first to find it.
-    st.markdown(
-        f"Selamat datang di materi unit **{unit_code or '-'}** - "
-        f"**{competency_name or material.get('title', 'Untitled')}**. "
-        f"Untuk mendapatkan materi, silahkan klik tombol **Lihat Daftar Subtopik**. "
-        f"Silahkan klik tombol **Generate**, untuk mengenerate materi menggunakan LLM."
-    )
+    error = st.session_state.pop("md_error", None)
+    if error:
+        st.error(error)
 
-    # Two-step, user-driven flow (not one automatic multi-call loop, which
-    # would queue up behind itself on our single local Ollama instance and
-    # take longer overall, not less): first list subtopics cheaply (titles
-    # only), then the user clicks a SPECIFIC subtopic's own button to
-    # generate just that one, in full depth, on demand.
-    subtopics_key = f"material_subtopics_{material_id}"
-    gen_disabled = not unit_code or unit_code == "-" or not competency_name
-    if st.button("Lihat Daftar Subtopik", key="list_subtopics_btn", disabled=gen_disabled):
-        with st.spinner("Menyusun daftar subtopik..."):
-            sub_result = list_subtopics(unit_code, competency_name)
-        if sub_result.get("success"):
-            st.session_state[subtopics_key] = sub_result.get("subtopics", [])
-        else:
-            st.error(sub_result.get("error", "Gagal menyusun daftar subtopik."))
+    can_generate = bool(unit_code and unit_code != "-" and competency_name)
+    status = _status(unit_code) if can_generate else {}
+    subtopics = (status.get("subtopics") if status.get("success") else None) or []
+    if not subtopics:
+        with st.container(key="gm_md_list"):
+            st.markdown('<div class="gm-md-p">The subtopics of this unit have not been listed yet. Listing them takes '
+                        'about 20 seconds, once for every learner.</div>', unsafe_allow_html=True)
+            if st.button("Show subtopics", key="list_subtopics_btn", type="primary", disabled=not can_generate):
+                with st.spinner("Listing the subtopics…"):
+                    sub_result = list_subtopics(unit_code, competency_name)
+                if sub_result.get("success"):
+                    _forget(("status", unit_code))
+                    st.rerun()
+                st.error(sub_result.get("error", "Could not list the subtopics."))
+    else:
+        base = set(status.get("base") or [])
+        mine = status.get("mine") or {}
+        sel_key = f"md_sel_{material_id}"
+        if st.session_state.get(sel_key) not in {s.get("index") for s in subtopics}:
+            st.session_state[sel_key] = next((s["index"] for s in subtopics if s["index"] in base), subtopics[0]["index"])
+        sel = st.session_state[sel_key]
+        title = next((s.get("title") for s in subtopics if s["index"] == sel), f"Subtopik {sel + 1}")
 
-    subtopics = st.session_state.get(subtopics_key)
-    if subtopics:
-        st.markdown("### Subtopik")
-        st.caption("Pilih subtopik yang ingin dipelajari lebih dulu - generate dilakukan satu per satu.")
-        subtopic_results = st.session_state.setdefault("material_subtopic_results", {})
-        for sub in subtopics:
-            idx = sub.get("index")
-            title = sub.get("title", f"Subtopik {idx + 1}")
-            result_key = (material_id, idx)
-
-            col_title, col_btn = st.columns([4, 1.3])
-            with col_title:
-                st.markdown(f"**{idx + 1}. {title}**")
-            with col_btn:
-                if st.button("Generate", key=f"gen_subtopic_{material_id}_{idx}", use_container_width=True):
-                    with st.spinner(f"Menggenerate: {title}..."):
-                        subtopic_results[result_key] = generate_subtopic_material(
-                            unit_code, competency_name, idx, title
-                        )
-
-            sub_generated = subtopic_results.get(result_key)
-            if sub_generated:
-                if sub_generated.get("success"):
-                    # Collapsible (st.expander) instead of dumping the
-                    # material inline: a detailed subtopic can easily run
-                    # several screens long, and without a way to roll it
-                    # back up, generating subtopic 2 meant scrolling past
-                    # all of subtopic 1's full text first. Starts expanded
-                    # (right after generating, the learner wants to see
-                    # it) - the expander's own header click is the
-                    # "minimize" control from here on.
-                    with st.expander(f"📄 {title}", expanded=True):
-                        st.markdown(sub_generated.get("material", ""))
-                        st.caption(f"Generated with {sub_generated.get('provider', 'the configured model')}")
-                else:
-                    st.error(sub_generated.get("error", "Gagal menggenerate subtopik ini."))
-            st.divider()
+        left, right = st.columns([1, 2.5], gap="medium")
+        with left:
+            _subtopic_nav(subtopics, base, mine, sel, sel_key)
+        with right:
+            if sel not in base:
+                _generate_card(unit_code, competency_name, sel, title)
+            else:
+                _for_you_box(unit_code, sel, title)
+                _material_card(unit_code, competency_name, sel, title)
 
     url = material.get("url", "")
     if url:
-        st.markdown("### Materi Presentasi")
+        st.markdown(f'<div class="gm-md-slides-h"><h2>Slides · {escape(material.get("title", ""))}</h2>'
+                    f'<a href="{escape(url)}" target="_blank" rel="noopener">Open in a new tab</a></div>',
+                    unsafe_allow_html=True)
         components.iframe(_to_embed_url(url), height=600, scrolling=True)
-        # st.link_button("Open in a new tab", url)
     else:
         st.info("This material does not have a viewable URL yet.")

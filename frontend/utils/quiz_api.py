@@ -7,7 +7,7 @@ or server errors are caught and surfaced as {"success": False, "error": ...}
 so calling pages can just check `.get("success")`.
 """
 
-import httpx
+from utils import api_http as httpx  # adds the learner API token
 import streamlit as st
 from config import backend_endpoint
 
@@ -255,5 +255,18 @@ def get_quiz_history(limit: int = 10) -> dict:
             return response.json()
         else:
             return {"success": False, "error": f"Status code: {response.status_code}"}
+    except Exception as e:
+        return {"success": False, "error": str(e)}
+
+
+def get_evaluation_journey() -> dict:
+    """Every evaluation (Pre-Test, Post-Test, re-evaluations) with each unit's level, the units now,
+    what comes next and the learning record (GET /api/quiz/journey)."""
+    try:
+        response = httpx.get(f"{backend_endpoint}api/quiz/journey", timeout=30)
+        body = response.json()
+        if response.status_code == 200:
+            return body
+        return {"success": False, "error": body.get("error") or f"Status code: {response.status_code}"}
     except Exception as e:
         return {"success": False, "error": str(e)}
