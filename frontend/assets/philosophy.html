@@ -1,0 +1,569 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Logo Philosophy · GAMASKILL</title>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Montserrat:wght@400;500;600;700;800;900&family=JetBrains+Mono:wght@500;700&display=swap">
+<style>
+  /* The Philosophy page (pages/philosophy.py): the meaning of the GAMASKILL
+     logo, from logo/GAMASKILL_Filosofi_Logo.html, in English. Same top menu
+     and single light look as assets/landing.html; the logo's own colors
+     (navy #0C1D2C, gold #FFC400, white) are used for the mark itself. */
+  :root {
+    --navy: #0B1C2E;
+    --navy-2: #172E41;
+    --logo-navy: #0C1D2C;
+    --gold: #FFC600;
+    --logo-gold: #FFC400;
+    --gold-deep: #8A6400;
+    --teal: #0E7490;
+    --paper: #F6F6F3;
+    --card: #FFFFFF;
+    --soft: #EFEFEA;
+    --text: #1C2127;
+    --muted: #5C6168;
+    --border: #E3E3DE;
+    --on-navy: rgba(255,255,255,.76);
+    --font: "Montserrat", -apple-system, "Segoe UI", Roboto, sans-serif;
+    --mono: "JetBrains Mono", ui-monospace, Consolas, monospace;
+    color-scheme: light;
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: var(--paper); color: var(--text); font-family: var(--font); line-height: 1.6; }
+  .wrap { max-width: 1120px; margin: 0 auto; padding-left: max(20px, env(safe-area-inset-left, 0px)); padding-right: max(20px, env(safe-area-inset-right, 0px)); }
+  a { color: inherit; }
+  :focus-visible { outline: 3px solid var(--gold); outline-offset: 3px; }
+  p { margin: 0; }
+  p + p { margin-top: 10px; }
+
+  /* ---------- top menu (same as the landing page) ---------- */
+  .top { background: var(--navy); color: #fff; }
+  .nav { display: flex; align-items: center; justify-content: space-between; gap: 16px; padding-block: 18px; flex-wrap: wrap; }
+  .brand { display: flex; align-items: center; gap: 12px; text-decoration: none; color: inherit; }
+  .logo { display: grid; place-items: center; flex-shrink: 0; }
+  .logo svg { display: block; }
+  .brand-name { font-weight: 800; font-size: 18px; letter-spacing: .03em; }
+  .brand-tag { font-size: 11px; color: rgba(255,255,255,.6); max-width: 230px; line-height: 1.35; }
+  .gold-t { color: var(--logo-gold); }
+  .nav-actions { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; justify-content: flex-end; margin-left: auto; }
+  .nav-link { font-size: 13.5px; font-weight: 600; color: rgba(255,255,255,.8); text-decoration: none; padding: 8px 6px; }
+  .nav-link:hover { color: #fff; }
+  .nav-link[aria-current="page"] { color: #fff; box-shadow: inset 0 -2px 0 var(--gold); }
+  .btn { font-family: var(--font); font-weight: 800; font-size: 14px; border-radius: 10px; padding: 12px 22px; border: 1.5px solid transparent; cursor: pointer; text-decoration: none; display: inline-block; }
+  .btn.gold { background: var(--gold); color: var(--navy); }
+  .btn.gold:hover { filter: brightness(.95); }
+  .btn.line { background: transparent; color: #fff; border-color: rgba(255,255,255,.4); }
+  .btn.line:hover { border-color: #fff; }
+  .btn.navy { background: var(--navy); color: #fff; }
+  .btn.ghost { background: #fff; color: var(--navy); border-color: var(--border); }
+  .btn.sm { padding: 9px 16px; font-size: 13px; }
+
+  /* ---------- hero ---------- */
+  .hero { padding-block: 18px 56px; }
+  .back { display: inline-flex; align-items: center; gap: 8px; }
+  .eyebrow { font-size: 12px; font-weight: 700; letter-spacing: .12em; text-transform: uppercase; color: var(--gold); margin: 30px 0 12px; }
+  h1 { font-size: clamp(32px, 5vw, 52px); line-height: 1.08; font-weight: 900; margin: 0; letter-spacing: -.02em; text-wrap: balance; max-width: 18ch; }
+  .lede { font-size: 16.5px; color: var(--on-navy); margin-top: 16px; max-width: 64ch; }
+  .lede b { color: #fff; }
+  .diagram { width: 100%; max-width: 960px; display: block; margin: 36px auto 0; }
+  .diagram text { font-family: var(--font); }
+  .diagram .label { font-size: 15px; font-weight: 800; letter-spacing: 1px; }
+  .diagram .desc { font-size: 12.5px; fill: #BDCBD6; }
+  .diagram .leader { stroke: #6B8193; stroke-width: 1.2; fill: none; }
+  .small-diagram { display: none; }
+  .tagline { font-weight: 800; color: var(--gold); font-size: clamp(20px, 3vw, 28px); text-align: center; margin-top: 20px; }
+  .tagline-sub { text-align: center; color: var(--on-navy); font-size: 14px; margin-top: 4px; }
+
+  /* in-page index */
+  .toc { background: var(--card); border-bottom: 1px solid var(--border); }
+  .toc .wrap { display: flex; gap: 6px 18px; flex-wrap: wrap; padding-block: 14px; }
+  .toc a { font-size: 13px; font-weight: 700; color: var(--navy); text-decoration: none; padding: 4px 0; }
+  .toc a span { font-family: var(--mono); color: var(--gold-deep); margin-right: 6px; }
+  .toc a:hover { color: var(--teal); }
+
+  /* ---------- sections ---------- */
+  section { padding-block: 56px; border-bottom: 1px solid var(--border); }
+  .kicker { font-size: 12px; font-weight: 800; letter-spacing: .12em; text-transform: uppercase; color: var(--teal); margin: 0 0 10px; }
+  h2 { font-size: clamp(24px, 3.2vw, 34px); line-height: 1.15; font-weight: 800; color: var(--navy); margin: 0 0 12px; letter-spacing: -.01em; text-wrap: balance; }
+  h3 { font-size: 18px; line-height: 1.25; font-weight: 800; color: var(--navy); margin: 0; }
+  .intro { font-size: 15.5px; color: var(--muted); max-width: 70ch; }
+  .note { font-size: 15px; color: var(--muted); max-width: 72ch; margin-top: 22px; }
+
+  /* the six elements */
+  .elements { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 18px; margin-top: 28px; }
+  .element { background: var(--card); border: 1px solid var(--border); border-radius: 14px; padding: 22px; display: flex; flex-direction: column; gap: 14px; min-width: 0; }
+  .element-head { display: flex; align-items: center; gap: 16px; }
+  .thumb { flex: 0 0 96px; padding: 10px; background: var(--logo-navy); border-radius: 10px; }
+  .thumb svg { width: 100%; height: auto; display: block; }
+  .index { font-family: var(--mono); font-size: 11.5px; font-weight: 700; color: var(--gold-deep); }
+  .element h3 { font-size: 20px; margin-top: 2px; }
+  .sub { font-size: 13.5px; font-weight: 600; color: var(--muted); margin-top: 2px; }
+  .element .body p { font-size: 14.5px; color: var(--text); }
+  .essence { border-left: 3px solid var(--logo-gold); padding: 6px 0 6px 14px; margin-top: auto; font-size: 14.5px; font-weight: 700; color: var(--navy); }
+
+  /* dark panels */
+  .dark { background: var(--logo-navy); color: #fff; border-radius: 14px; padding: 28px; margin-top: 26px; }
+  .dark p, .dark small { color: #C2CFDB; }
+  .flow { display: grid; grid-template-columns: 1fr auto 1fr auto 1fr; align-items: center; gap: 14px; text-align: center; }
+  .flow svg { display: block; width: 100%; max-width: 120px; height: auto; margin: 0 auto 12px; }
+  .flow .arrow { color: #8CA0B0; font-size: 26px; }
+  .flow strong { display: block; font-size: 14px; letter-spacing: .04em; }
+  .flow strong.g { color: var(--logo-gold); }
+  .flow small { font-size: 12.5px; }
+  .in-app { margin-top: 18px; background: #E4F1F4; border-radius: 12px; padding: 14px 18px; font-size: 14px; color: #0B4A5C; max-width: 78ch; }
+  .in-app b { color: var(--navy); }
+
+  .table-scroll { overflow-x: auto; margin-top: 22px; border: 1px solid var(--border); border-radius: 12px; }
+  table { border-collapse: collapse; width: 100%; min-width: 560px; background: var(--card); font-size: 14px; }
+  th, td { text-align: left; padding: 11px 15px; border-bottom: 1px solid var(--border); vertical-align: top; }
+  tbody tr:last-child th, tbody tr:last-child td { border-bottom: none; }
+  thead th { background: var(--logo-navy); color: #fff; font-size: 13px; letter-spacing: .02em; }
+  tbody th { font-weight: 800; color: var(--navy); }
+
+  .geometry { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 18px; margin-top: 26px; }
+  .geometry .dark { margin: 0; }
+  .geometry svg { width: 100%; max-height: 260px; display: block; }
+  .geometry h3 { color: #fff; margin-top: 16px; }
+  .panels { display: grid; grid-template-columns: repeat(auto-fit, minmax(250px, 1fr)); gap: 14px; margin-top: 18px; }
+  .panel { background: var(--card); border: 1px solid var(--border); border-radius: 12px; padding: 20px; }
+  .panel h3 { font-size: 16px; margin-bottom: 8px; }
+  .panel p { font-size: 14px; color: var(--muted); }
+  .values { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+  /* six geometry notes: two rows of three */
+  .geo { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+
+  .palette { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 16px; margin-top: 26px; }
+  .swatch { height: 96px; display: flex; align-items: flex-end; padding: 12px 14px; font: 700 13px var(--mono); border-radius: 9px; margin-bottom: 14px; border: 1px solid var(--border); }
+  .palette .tag { font-size: 13px; font-weight: 700; color: var(--navy); margin-bottom: 6px; }
+
+  .wordmark { text-align: center; font-size: clamp(40px, 8vw, 76px); font-weight: 900; line-height: 1; letter-spacing: .035em; padding: 12px 0 24px; color: #fff; }
+  .type-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 20px; text-align: center; border-top: 1px solid #3B5061; padding-top: 18px; }
+  .type-grid strong { font-size: 14px; letter-spacing: .04em; }
+  .type-grid p { font-size: 13.5px; margin-top: 4px; }
+
+  .cycle { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 12px; max-width: 800px; margin: 0 auto; }
+  .cycle div { padding: 14px; background: var(--navy-2); border: 1px solid #3B5163; border-radius: 9px; text-align: center; }
+  .cycle span { display: block; color: var(--logo-gold); font: 700 12px var(--mono); }
+  .cycle strong { display: block; font-size: 14px; letter-spacing: .04em; }
+  .cycle small { font-size: 12.5px; }
+  .cycle-note { text-align: center; margin-top: 18px; font-size: 14px; }
+
+
+  .closing { text-align: center; padding: 44px 24px; }
+  .closing svg { width: 120px; height: auto; display: block; margin: 0 auto; }
+  .closing .wordmark { font-size: clamp(32px, 6vw, 52px); padding: 18px 0 8px; }
+  .closing hr { border: 0; border-top: 2px solid var(--logo-gold); width: 50px; margin: 22px auto; }
+  .essence-card { margin-top: 18px; }
+  .essence-card .k { font-size: 12px; font-weight: 800; letter-spacing: .12em; text-transform: uppercase; color: var(--gold-deep); margin-bottom: 6px; }
+  .essence-card h3 { font-size: 20px; }
+
+  /* closing call to action + footer (as on the landing page) */
+  .close { background: var(--navy); color: #fff; border: none; }
+  .close-in { display: flex; justify-content: space-between; align-items: center; gap: 24px; flex-wrap: wrap; }
+  .close h2 { color: #fff; margin: 0 0 6px; }
+  .close p { color: rgba(255,255,255,.72); font-size: 15px; max-width: 56ch; }
+  .cta-row { display: flex; gap: 12px; flex-wrap: wrap; }
+  footer { background: var(--navy); color: rgba(255,255,255,.5); font-size: 12.5px; border-top: 1px solid rgba(255,255,255,.12); }
+  footer .wrap { display: flex; justify-content: space-between; gap: 12px; flex-wrap: wrap; padding-block: 18px; }
+
+  @media (max-width: 760px) {
+    .elements, .geometry, .palette, .values, .geo { grid-template-columns: 1fr; }
+    .diagram { display: none; }
+    .small-diagram { display: block; text-align: center; margin: 28px auto 0; }
+    .small-diagram svg { width: 130px; height: auto; }
+    .small-diagram .wordmark { font-size: 36px; padding: 10px 0 0; }
+    .small-labels { display: grid; grid-template-columns: 1fr 1fr; gap: 8px 14px; margin-top: 18px; text-align: left; }
+    .small-labels div { border-top: 1px solid #385064; padding-top: 8px; font-size: 12.5px; color: #B6C5D2; }
+    .small-labels strong { display: block; color: #fff; font-size: 12.5px; letter-spacing: .04em; }
+    .small-labels strong.g { color: var(--logo-gold); }
+    .dark { padding: 20px; }
+    .flow { gap: 6px; }
+    .flow .arrow { font-size: 16px; }
+    .flow strong { font-size: 11.5px; }
+    .flow small { font-size: 11px; }
+    .cycle { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+    .thumb { flex-basis: 80px; }
+    section { padding-block: 40px; }
+  }
+</style>
+</head>
+<body>
+
+<div class="top">
+  <div class="wrap">
+    <div class="nav">
+      <a class="brand" href="/landing" target="_top" aria-label="GAMASKILL home">
+        <div class="logo" aria-hidden="true"><span data-mk="full" data-size="40"></span></div>
+        <div>
+          <div class="brand-name">GAMA<span class="gold-t">SKILL</span></div>
+          <div class="brand-tag">Gateway for Adaptive Mastery and Advancement of Skills</div>
+        </div>
+      </a>
+      <div class="nav-actions">
+        <a class="nav-link" href="/landing?go=career" target="_top">Career path</a>
+        <a class="nav-link" href="/landing?go=how" target="_top">How it works</a>
+        <a class="nav-link" href="/landing?go=inside" target="_top">What's inside</a>
+        <a class="nav-link" href="/philosophy" target="_top" aria-current="page">Philosophy</a>
+        <a class="nav-link" href="/tutorial" target="_top">Tutorial</a>
+        <a class="btn line sm" href="/login" target="_top">Sign In</a>
+        <a class="btn gold sm" href="/register" target="_top">Create Account</a>
+      </div>
+    </div>
+
+    <div class="hero">
+      <a class="btn line sm back" href="/landing" target="_top">← Back to home</a>
+      <p class="eyebrow">Brand identity · Logo philosophy</p>
+      <h1>The meaning behind the GAMA<span class="gold-t">SKILL</span> logo</h1>
+      <p class="lede"><b>Gateway for Adaptive Mastery and Advancement of Skills.</b> An adaptive learning ecosystem built around each person's competency: finding the skill gap, strengthening knowledge, improving skills, and reaching mastery, again and again.</p>
+
+      <svg class="diagram" viewBox="0 0 960 430" role="img" aria-label="The GAMASKILL logo with its six elements labelled: competency, skill gap, knowledge, mastery, advancement and integration">
+        <g transform="translate(333 54) scale(.91)" data-mk-inline="full"></g>
+        <g class="leader"><path d="M404 90 H242 V68 H20"/><path d="M356 189 H242 V191 H20"/><path d="M422 302 H242 V315 H20"/><path d="M602 41 H700 V44 H940"/><path d="M517 155 H700 V166 H940"/><path d="M478 202 H659 V288 H940"/></g>
+        <g fill="#fff" class="label"><text x="20" y="55">COMPETENCY</text><text x="20" y="178">SKILL GAP</text><text x="20" y="302">KNOWLEDGE</text></g>
+        <g fill="#FFC400" class="label" text-anchor="end"><text x="940" y="31">MASTERY</text><text x="940" y="153">ADVANCEMENT</text><text x="940" y="275">INTEGRATION</text></g>
+        <g class="desc"><text x="20" y="87">The required competency</text><text x="20" y="210">The gap to be closed</text><text x="20" y="334">The foundation of learning</text></g>
+        <g class="desc" text-anchor="end"><text x="940" y="63">Competency mastered</text><text x="940" y="185">Growing ability</text><text x="940" y="307">Continuous learning</text></g>
+        <text x="480" y="400" text-anchor="middle" font-size="60" font-weight="900" letter-spacing="2" fill="#fff">GAMA<tspan fill="#FFC400">SKILL</tspan></text>
+      </svg>
+      <div class="small-diagram">
+        <span data-mk="full"></span>
+        <div class="wordmark">GAMA<span class="gold-t">SKILL</span></div>
+        <div class="small-labels">
+          <div><strong>COMPETENCY</strong>The required competency</div>
+          <div><strong class="g">MASTERY</strong>Competency mastered</div>
+          <div><strong>SKILL GAP</strong>The gap to be closed</div>
+          <div><strong class="g">ADVANCEMENT</strong>Growing ability</div>
+          <div><strong>KNOWLEDGE</strong>The foundation of learning</div>
+          <div><strong class="g">INTEGRATION</strong>Continuous learning</div>
+        </div>
+      </div>
+      <div class="tagline">Closing the Gap, Achieving Mastery.</div>
+      <div class="tagline-sub">Menutup Kesenjangan, Mencapai Penguasaan.</div>
+    </div>
+  </div>
+</div>
+
+<nav class="toc" aria-label="On this page">
+  <div class="wrap">
+    <a href="#elements"><span>01</span>Elements</a>
+    <a href="#transformation"><span>02</span>Transformation</a>
+    <a href="#geometry"><span>03</span>Geometry</a>
+    <a href="#color"><span>04</span>Color</a>
+    <a href="#type"><span>05</span>Typography</a>
+    <a href="#ecosystem"><span>06</span>Ecosystem</a>
+    <a href="#name"><span>07</span>Name</a>
+    <a href="#values"><span>08</span>Values</a>
+    <a href="#essence"><span>09</span>Tagline</a>
+  </div>
+</nav>
+
+<main>
+<section id="elements">
+  <div class="wrap">
+    <p class="kicker">01 · Visual semantics</p>
+    <h2>Six elements in one mark</h2>
+    <p class="intro">The logo is a geometric technology monogram: the letter G, a progressive arrow and a digital pixel merge into one identity that carries the principles of competency development.</p>
+    <div class="elements">
+      <article class="element">
+        <div class="element-head"><div class="thumb"><span data-mk="competency"></span></div><div><div class="index">01 · Philosophy</div><h3>Competency</h3><div class="sub">The required competency</div></div></div>
+        <div class="body">
+          <p>The upper part of the G stands for the competency a person needs to reach a given standard of ability: in education, at work, in professional development, or as technology moves on.</p>
+          <p>Its place at the top shows that the required competency is the goal learning is designed around. Learning does not start from whatever material happens to exist, but from the competencies a person has to have.</p>
+          <p>It represents setting competency standards, identifying skill needs, keeping learning goal-oriented, and keeping abilities relevant to real-world needs.</p>
+        </div>
+        <div class="essence">Learning begins with understanding the competency that is required.</div>
+      </article>
+      <article class="element">
+        <div class="element-head"><div class="thumb"><span data-mk="gap"></span></div><div><div class="index">02 · Philosophy</div><h3>Skill Gap</h3><div class="sub">The gap to be closed</div></div></div>
+        <div class="body">
+          <p>The square cut from the left side of the G represents the gap between the competencies a person already has and the ones that are required or targeted.</p>
+          <p>The cut deliberately breaks the G to show a real gap that has to be identified, understood and closed through learning. A gap is not a personal failure; it is the information that shows precisely what needs to be developed.</p>
+          <p>It reflects learning based on diagnostic assessment, on knowing each person's strengths and weaknesses, on personalised learning needs, and on needs-based competency development.</p>
+        </div>
+        <div class="essence">Every competency gap is an opportunity to grow.</div>
+      </article>
+      <article class="element">
+        <div class="element-head"><div class="thumb"><span data-mk="knowledge"></span></div><div><div class="index">03 · Philosophy</div><h3>Knowledge</h3><div class="sub">The foundation of learning</div></div></div>
+        <div class="body">
+          <p>The lower part of the G stands for knowledge, the main foundation of competency development. It sits at the base of the construction because lasting growth in skill has to be built on solid understanding.</p>
+          <p>Knowledge is the starting capital a person has and develops before it becomes practical ability. GAMASKILL treats knowledge not as a pile of information but as a cognitive resource to be understood, developed, applied and turned into relevant competency.</p>
+          <p>It represents strong basic knowledge, conceptual understanding, critical thinking, and applying knowledge in real contexts.</p>
+        </div>
+        <div class="essence">Knowledge is the foundation of competency development.</div>
+      </article>
+      <article class="element">
+        <div class="element-head"><div class="thumb"><span data-mk="advancement"></span></div><div><div class="index">04 · Philosophy</div><h3>Advancement</h3><div class="sub">The journey of advancement</div></div></div>
+        <div class="body">
+          <p>The gold arrow pointing diagonally up and to the right stands for growing ability, personal growth, progress and the transformation of competency.</p>
+          <p>Upward means rising from one level of ability to a higher one; rightward means the future, progress and continuity. The arrow starts in the middle of the G and heads for the top: knowledge being turned into the competency that is required.</p>
+          <p>It also captures the heart of adaptive learning: material, difficulty, strategy and learning path adjust to each person's needs and progress.</p>
+        </div>
+        <div class="essence">Every learning process should lead to measurable, meaningful growth in competency.</div>
+      </article>
+      <article class="element">
+        <div class="element-head"><div class="thumb"><span data-mk="integration"></span></div><div><div class="index">05 · Philosophy</div><h3>Integration</h3><div class="sub">The integrated learning process</div></div></div>
+        <div class="body">
+          <p>The base and the head of the arrow meet the G directly, joining knowledge, competency needs and the process of improving ability into one.</p>
+          <p>The arrow is not a separate symbol but part of the G's structure: developing competency cannot be separated from learning, assessment and evaluation. The joints at both ends connect knowledge, the starting point, with the required competency, the goal.</p>
+          <p>Integration also stands for a continuous learning cycle: assessment, diagnosing the gap, adaptive learning, evaluating progress, and measuring competency again.</p>
+        </div>
+        <div class="essence">Knowledge, learning and competency development are one integrated process.</div>
+      </article>
+      <article class="element">
+        <div class="element-head"><div class="thumb"><span data-mk="mastery"></span></div><div><div class="index">06 · Philosophy</div><h3>Mastery</h3><div class="sub">The achievement of mastery</div></div></div>
+        <div class="body">
+          <p>The gold square at the top right end of the arrow stands for mastering a competency, the result of adaptive learning.</p>
+          <p>It has exactly the shape and size of the piece cut from the left of the G. That match is the core of GAMASKILL's visual philosophy: the space that was empty becomes a whole, golden element in a higher place.</p>
+          <p>Its move from the left to the top right is a person's journey from not yet mastering a competency to mastering the one they aimed for. The square is also a digital pixel: technology, data, artificial intelligence and innovation supporting learning.</p>
+        </div>
+        <div class="essence">The gap is turned into mastery through the right learning process.</div>
+      </article>
+    </div>
+  </div>
+</section>
+
+<section id="transformation">
+  <div class="wrap">
+    <p class="kicker">02 · Transformation</p>
+    <h2>From skill gap to skill mastery</h2>
+    <p class="intro">The link between the square cut from the G and the gold pixel at the arrow's tip is what sets the GAMASKILL logo apart.</p>
+    <div class="dark flow">
+      <div><span data-mk="flowGap"></span><strong>SKILL GAP</strong><small>Competency gap</small></div>
+      <div class="arrow" aria-hidden="true">→</div>
+      <div><span data-mk="advancement"></span><strong class="g">ADAPTIVE LEARNING</strong><small>The transformation</small></div>
+      <div class="arrow" aria-hidden="true">→</div>
+      <div><span data-mk="full"></span><strong class="g">SKILL MASTERY</strong><small>Competency mastered</small></div>
+    </div>
+    <div class="table-scroll">
+      <table>
+        <thead><tr><th>Dimension</th><th>Skill Gap</th><th>Adaptive Learning</th><th>Skill Mastery</th></tr></thead>
+        <tbody>
+          <tr><th>Shown as</th><td>Empty square</td><td>Progressive arrow</td><td>Gold square</td></tr>
+          <tr><th>Condition</th><td>Competency not yet met</td><td>Competency being developed</td><td>Competency mastered</td></tr>
+          <tr><th>Approach</th><td>Identification and assessment</td><td>Personal, adaptive learning</td><td>Evaluating mastery</td></tr>
+          <tr><th>Focus</th><td>Individual needs</td><td>Growing ability</td><td>Reaching the target</td></tr>
+          <tr><th>Meaning</th><td>Potential to grow</td><td>A process of transformation</td><td>The outcome of learning</td></tr>
+        </tbody>
+      </table>
+    </div>
+    <p class="note">The two squares are the same size on purpose: learning is aimed at closing the gap that was found, not at piling up knowledge without a clear purpose. That gives learning a direction, relevance, and a mastery target that can be checked.</p>
+    <p class="in-app"><b>In the app:</b> the Placement Test finds the gap on each competency unit, reading and practice work only on the units still below target, and each evaluation checks whether the gap is closed.</p>
+  </div>
+</section>
+
+<section id="geometry">
+  <div class="wrap">
+    <p class="kicker">03 · Geometry</p>
+    <h2>The geometric construction</h2>
+    <div class="geometry">
+      <div class="dark"><span data-mk="grid"></span><h3>Geometric precision</h3><p>A structure that is orderly, precise, objective and systematic.</p></div>
+      <div class="dark"><span data-mk="angle"></span><h3>Progressive direction</h3><p>Directed, dynamic progress along the diagonal.</p></div>
+    </div>
+    <div class="panels geo">
+      <div class="panel"><h3>The letter G</h3><p>The initial of Gateway, the entrance to competency development. Its open construction stands for openness to change, to learning opportunities and to growth.</p></div>
+      <div class="panel"><h3>The 45° angle</h3><p>Gives a precise, decisive, dynamic and technological character, and ties the G and the advancement arrow together.</p></div>
+      <div class="panel"><h3>Consistent weight</h3><p>Every part has the same thickness: consistency, balance, and learning components working together toward mastery.</p></div>
+      <div class="panel"><h3>Negative space</h3><p>The empty space is room to grow: the chance to gain new knowledge, improve skills and develop competency.</p></div>
+      <div class="panel"><h3>The pixel</h3><p>The square reinforces the identity of a digital platform, data-driven learning and innovation in education.</p></div>
+      <div class="panel"><h3>The letter S</h3><p>The lower curve of the G and the arrow rising from it also trace an S, for Skill: knowledge at the base turning upward into skill. One mark carries both initials, G for Gateway and S for Skill.</p></div>
+    </div>
+  </div>
+</section>
+
+<section id="color">
+  <div class="wrap">
+    <p class="kicker">04 · Color system</p>
+    <h2>The meaning of the colors</h2>
+    <div class="palette">
+      <div class="panel"><div class="swatch" style="background:#0C1D2C;color:#fff">#0C1D2C</div><h3>Midnight Navy</h3><p class="tag">Trust, Intelligence &amp; Technology</p><p>Professionalism, trust, stability, intellectual depth and technological maturity: the ground of a credible, systematic, quality-minded learning platform.</p></div>
+      <div class="panel"><div class="swatch" style="background:#FFC400;color:#0C1D2C">#FFC400</div><h3>Mastery Gold</h3><p class="tag">Achievement, Growth &amp; Excellence</p><p>Achievement, optimism, energy, progress and excellence. On the arrow and the pixel it marks both the process and the result of transforming competency.</p></div>
+      <div class="panel"><div class="swatch" style="background:#FFFFFF;color:#0C1D2C">#FFFFFF</div><h3>Pure White</h3><p class="tag">Knowledge, Clarity &amp; Integrity</p><p>Clear knowledge, objectivity, integrity, openness and transparency. The white G is the foundation of knowledge and competency.</p></div>
+    </div>
+  </div>
+</section>
+
+<section id="type">
+  <div class="wrap">
+    <p class="kicker">05 · Typography</p>
+    <h2>The wordmark</h2>
+    <div class="dark">
+      <div class="wordmark">GAMA<span class="gold-t">SKILL</span></div>
+      <div class="type-grid">
+        <div><strong>GAMA · LEARNING PROCESS</strong><p>The process of development</p></div>
+        <div><strong class="gold-t">SKILL · LEARNING OUTCOME</strong><p>The competency mastered</p></div>
+      </div>
+    </div>
+    <p class="note">A bold, geometric, modern sans-serif carries professionalism, clarity, a strong identity and a focus on technology. White GAMA stands for the foundation of knowledge, access to learning, method, assessment and the adaptive process. Gold SKILL stands for the outcome: skills, improved ability, competency mastered and personal achievement. Process and outcome belong together.</p>
+  </div>
+</section>
+
+<section id="ecosystem">
+  <div class="wrap">
+    <p class="kicker">06 · Learning ecosystem</p>
+    <h2>The competency development cycle</h2>
+    <div class="dark">
+      <div class="cycle">
+        <div><span>01</span><strong>COMPETENCY</strong><small>The required competency</small></div>
+        <div><span>02</span><strong>SKILL GAP</strong><small>Finding the gap</small></div>
+        <div><span>03</span><strong>KNOWLEDGE</strong><small>Strengthening knowledge</small></div>
+        <div><span>04</span><strong>ADVANCEMENT</strong><small>Improving ability</small></div>
+        <div><span>05</span><strong>INTEGRATION</strong><small>Continuous evaluation</small></div>
+        <div><span>06</span><strong>MASTERY</strong><small>Competency mastered</small></div>
+      </div>
+      <p class="cycle-note">↻ Evaluate and develop again whenever a new competency is needed.</p>
+    </div>
+    <div class="table-scroll">
+      <table>
+        <thead><tr><th>Stage</th><th>Focus</th><th>Principle</th></tr></thead>
+        <tbody>
+          <tr><th>Competency</th><td>Setting the competency that is required</td><td>Competency-oriented</td></tr>
+          <tr><th>Skill Gap</th><td>Finding the gap in ability</td><td>Diagnostic assessment</td></tr>
+          <tr><th>Knowledge</th><td>Strengthening the foundation of knowledge</td><td>Knowledge development</td></tr>
+          <tr><th>Advancement</th><td>Improving each person's ability</td><td>Adaptive learning</td></tr>
+          <tr><th>Integration</th><td>Joining learning and evaluation</td><td>Continuous improvement</td></tr>
+          <tr><th>Mastery</th><td>Reaching mastery of the competency</td><td>Mastery-based learning</td></tr>
+        </tbody>
+      </table>
+    </div>
+    <p class="note">The cycle does not stop once mastery is reached. Changing needs, new technology and professional demands bring new competency standards and a reason to develop again. This is <b>lifelong learning</b>.</p>
+  </div>
+</section>
+
+<section id="name">
+  <div class="wrap">
+    <p class="kicker">07 · Brand name</p>
+    <h2>What GAMASKILL stands for</h2>
+    <p class="intro">Gateway for Adaptive Mastery and Advancement of Skills.</p>
+    <div class="table-scroll">
+      <table>
+        <thead><tr><th>Letter</th><th>Stands for</th><th>Meaning</th></tr></thead>
+        <tbody>
+          <tr><th>G</th><td>Gateway</td><td>The entrance to competency development</td></tr>
+          <tr><th>A</th><td>Adaptive</td><td>Learning that adjusts to each person's needs</td></tr>
+          <tr><th>M</th><td>Mastery</td><td>A focus on mastering competency</td></tr>
+          <tr><th>A</th><td>Advancement</td><td>Ability that keeps improving</td></tr>
+          <tr><th>SKILL</th><td>Skills</td><td>Skills as the real outcome of learning</td></tr>
+        </tbody>
+      </table>
+    </div>
+    <p class="note">Together, the name describes a gateway to learning that helps people develop, improve and master skills through an adaptive approach.</p>
+  </div>
+</section>
+
+<section id="values">
+  <div class="wrap">
+    <p class="kicker">08 · Core values</p>
+    <h2>What GAMASKILL holds to</h2>
+    <div class="panels values">
+      <div class="panel"><h3>Competency-Oriented</h3><p>Focused on the competencies that are required.</p></div>
+      <div class="panel"><h3>Gap-Driven</h3><p>Development starts from the actual competency gap.</p></div>
+      <div class="panel"><h3>Adaptive</h3><p>Learning follows each person's needs and progress.</p></div>
+      <div class="panel"><h3>Progressive</h3><p>Ability grows step by step, and measurably.</p></div>
+      <div class="panel"><h3>Technology-Enabled</h3><p>Technology and data support learning.</p></div>
+      <div class="panel"><h3>Continuous Mastery</h3><p>Mastery through learning that continues.</p></div>
+    </div>
+  </div>
+</section>
+
+<section id="essence">
+  <div class="wrap">
+    <p class="kicker">09 · Brand essence</p>
+    <h2>Tagline and brand essence</h2>
+    <div class="dark closing">
+      <span data-mk="full"></span>
+      <div class="wordmark">GAMA<span class="gold-t">SKILL</span></div>
+      <p>Gateway for Adaptive Mastery and Advancement of Skills</p>
+      <hr>
+      <div class="tagline" style="margin-top:0">Closing the Gap, Achieving Mastery.</div>
+      <p>Menutup Kesenjangan, Mencapai Penguasaan.</p>
+    </div>
+    <p class="note">The tagline follows straight from the construction of the logo: the square missing from the G becomes the gold pixel at the tip of the arrow.</p>
+    <div class="panel essence-card">
+      <div class="k">Brand essence</div>
+      <h3>Transforming Knowledge into Competency.</h3>
+      <p style="margin-top:8px">GAMASKILL is not just a place to acquire knowledge. It is an approach to learning built on turning knowledge into competency that is relevant, measurable, adaptive and continuous.</p>
+    </div>
+  </div>
+</section>
+</main>
+
+<section class="close">
+  <div class="wrap close-in">
+    <div>
+      <h2>See it at work</h2>
+      <p>Find your own gap with the placement test, then close it one unit at a time.</p>
+    </div>
+    <div class="cta-row">
+      <a class="btn gold" href="/register" target="_top">Create Account</a>
+      <a class="btn line" href="/landing" target="_top">← Back to home</a>
+    </div>
+  </div>
+</section>
+<footer><div class="wrap"><span>GAMASKILL · Gateway for Adaptive Mastery and Advancement of Skills</span><span>&copy; DTETI UGM 2026</span></div></footer>
+
+<script>
+  // The monogram, drawn once and reused: each variant lights up one part.
+  const P = {
+    top: "M205 20 H78 L7 91 V130 H43 V106 L93 56 H205 Z",
+    bottom: "M7 166 V225 L78 296 H197 L267 226 V161 L249 143 H179 L143 179 H231 V211 L182 260 H93 L43 210 V166 Z",
+    arrow: "M205 20 H277 V92 H241 V81 L143 179 L117.5 153.5 L215 56 H205 Z",
+  };
+  const GAP = '<rect x="7" y="130" width="36" height="36" fill="none" stroke="#FFC400" stroke-width="3" stroke-dasharray="5 4"/>';
+  const DIM = 0.16;
+  const VARIANTS = {
+    full: {},
+    competency: { bottom: DIM, arrow: DIM, pixel: DIM },
+    gap: { top: DIM, bottom: DIM, arrow: DIM, pixel: DIM, extra: GAP },
+    knowledge: { top: DIM, arrow: DIM, pixel: DIM },
+    advancement: { top: DIM, bottom: DIM, pixel: DIM },
+    integration: { pixel: DIM, extra: '<circle cx="205" cy="38" r="22" stroke="#FFC400" fill="none" stroke-width="2.5" stroke-dasharray="4 4"/><circle cx="153" cy="165" r="25" stroke="#fff" fill="none" stroke-width="2.5" stroke-dasharray="4 4"/>' },
+    mastery: { top: DIM, bottom: DIM, arrow: DIM, extra: GAP + '<path d="M25 125 Q45 -95 267 -13" stroke="#FFC400" stroke-width="2" stroke-dasharray="5 5" fill="none"/>' },
+    flowGap: { arrow: DIM, pixel: DIM, extra: GAP },
+    grid: { under: '<defs><pattern id="gmgrid" width="20" height="20" patternUnits="userSpaceOnUse"><path d="M20 0H0V20" fill="none" stroke="#385063" stroke-width=".8"/></pattern></defs><rect x="-12" y="-46" width="346" height="362" fill="url(#gmgrid)"/>' },
+    angle: { top: DIM, bottom: DIM, extra: '<path d="M143 179 L241 81 M143 179 H255" stroke="#fff" stroke-width="1.4" stroke-dasharray="5 5" fill="none"/><path d="M177 145 A48 48 0 0 1 191 179" fill="none" stroke="#fff"/><text x="204" y="166" fill="#fff" font-size="17" font-family="Montserrat, sans-serif">45°</text>' },
+  };
+  function parts(v) {
+    const o = (k) => (v[k] === undefined ? 1 : v[k]);
+    return (v.under || "") +
+      `<path d="${P.top}" fill="#FFFFFF" opacity="${o("top")}"/>` +
+      `<path d="${P.bottom}" fill="#FFFFFF" opacity="${o("bottom")}"/>` +
+      `<path d="${P.arrow}" fill="#FFC400" opacity="${o("arrow")}"/>` +
+      `<rect x="277" y="-31" width="36" height="36" fill="#FFC400" opacity="${o("pixel")}"/>` + (v.extra || "");
+  }
+  document.querySelectorAll("[data-mk]").forEach((el) => {
+    const v = VARIANTS[el.dataset.mk] || {};
+    const size = el.dataset.size;
+    const dims = size ? `width="${Math.round(size * 320 / 341)}" height="${size}"` : "";
+    const box = size ? "0 -38 320 341" : "-12 -46 346 362";
+    el.outerHTML = `<svg ${dims} viewBox="${box}" aria-hidden="true">${parts(v)}</svg>`;
+  });
+  document.querySelectorAll("[data-mk-inline]").forEach((g) => { g.innerHTML = parts(VARIANTS[g.dataset.mkInline] || {}); });
+
+  // Rendered inside an iframe (pages/philosophy.py), as the landing page is:
+  // keep the frame as tall as the content, and let menu links leave the frame.
+  function fitFrame() {
+    if (window.frameElement) window.frameElement.style.height = Math.ceil(document.body.getBoundingClientRect().height) + "px";
+  }
+  document.addEventListener("click", (e) => {
+    const link = e.target.closest('a[target="_top"]');
+    if (!link) return;
+    e.preventDefault();
+    const outer = window.parent.document;
+    const a = outer.createElement("a");
+    a.href = link.getAttribute("href");
+    outer.body.appendChild(a);
+    a.click();
+  });
+  document.querySelectorAll('.toc a[href^="#"]').forEach((link) => link.addEventListener("click", (e) => {
+    e.preventDefault();
+    const target = document.querySelector(link.getAttribute("href"));
+    if (target) target.scrollIntoView({ behavior: "smooth", block: "start" });
+  }));
+  window.addEventListener("load", fitFrame);
+  window.addEventListener("resize", fitFrame);
+  if (document.fonts && document.fonts.ready) document.fonts.ready.then(fitFrame);
+  fitFrame();
+</script>
+</body>
+</html>

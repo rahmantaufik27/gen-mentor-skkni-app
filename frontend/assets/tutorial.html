@@ -1,0 +1,263 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Tutorial · GAMASKILL</title>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Montserrat:wght@400;500;600;700;800;900&family=JetBrains+Mono:wght@500;700&display=swap">
+<style>
+  /* The Tutorial page (pages/tutorial.py): the learner walkthrough video from YouTube, embedded with
+     chapters. Same top menu and single light look as assets/landing.html and assets/philosophy.html. */
+  :root {
+    --navy: #0B1C2E;
+    --gold: #FFC600;
+    --logo-gold: #FFC400;
+    --gold-deep: #8A6400;
+    --teal: #0E7490;
+    --paper: #F6F6F3;
+    --card: #FFFFFF;
+    --soft: #EFEFEA;
+    --text: #1C2127;
+    --muted: #5C6168;
+    --border: #E3E3DE;
+    --font: "Montserrat", -apple-system, "Segoe UI", Roboto, sans-serif;
+    --mono: "JetBrains Mono", ui-monospace, Consolas, monospace;
+    color-scheme: light;
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: var(--paper); color: var(--text); font-family: var(--font); line-height: 1.6; }
+  .wrap { max-width: 1120px; margin: 0 auto; padding-left: max(20px, env(safe-area-inset-left, 0px)); padding-right: max(20px, env(safe-area-inset-right, 0px)); }
+  a { color: inherit; }
+  :focus-visible { outline: 3px solid var(--gold); outline-offset: 3px; }
+  p { margin: 0; }
+
+  /* ---------- top menu (same as the landing page) ---------- */
+  .top { background: var(--navy); color: #fff; }
+  .nav { display: flex; align-items: center; justify-content: space-between; gap: 16px; padding-block: 18px; flex-wrap: wrap; }
+  .brand { display: flex; align-items: center; gap: 12px; text-decoration: none; color: inherit; }
+  .logo svg { display: block; }
+  .brand-name { font-weight: 800; font-size: 18px; letter-spacing: .03em; }
+  .brand-tag { font-size: 11px; color: rgba(255,255,255,.6); max-width: 230px; line-height: 1.35; }
+  .gold-t { color: var(--logo-gold); }
+  .nav-actions { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; justify-content: flex-end; margin-left: auto; }
+  .nav-link { font-size: 13.5px; font-weight: 600; color: rgba(255,255,255,.8); text-decoration: none; padding: 8px 6px; }
+  .nav-link:hover { color: #fff; }
+  .nav-link[aria-current="page"] { color: #fff; box-shadow: inset 0 -2px 0 var(--gold); }
+  .btn { font-family: var(--font); font-weight: 800; font-size: 14px; border-radius: 10px; padding: 12px 22px; border: 1.5px solid transparent; cursor: pointer; text-decoration: none; display: inline-block; }
+  .btn.gold { background: var(--gold); color: var(--navy); }
+  .btn.gold:hover { filter: brightness(.95); }
+  .btn.line { background: transparent; color: #fff; border-color: rgba(255,255,255,.4); }
+  .btn.line:hover { border-color: #fff; }
+  .btn.sm { padding: 9px 16px; font-size: 13px; }
+
+  .hero { padding-block: 18px 40px; }
+  .eyebrow { font-size: 12px; font-weight: 700; letter-spacing: .12em; text-transform: uppercase; color: var(--gold); margin: 28px 0 12px; }
+  h1 { font-size: clamp(30px, 4.6vw, 48px); line-height: 1.08; font-weight: 900; margin: 0; letter-spacing: -.02em; text-wrap: balance; }
+  .lede { font-size: 16.5px; color: rgba(255,255,255,.76); margin-top: 14px; max-width: 64ch; }
+
+  /* ---------- video + chapters ---------- */
+  .watch { padding-block: 36px 56px; }
+  .watch-grid { display: grid; grid-template-columns: minmax(0, 1fr) 300px; gap: 24px; align-items: start; }
+  @media (max-width: 900px) { .watch-grid { grid-template-columns: 1fr; } }
+  .player { position: relative; width: 100%; aspect-ratio: 16 / 9; background: #000; border-radius: 14px; overflow: hidden;
+            box-shadow: 0 18px 50px rgba(11,28,46,.18); }
+  .player iframe { position: absolute; inset: 0; width: 100%; height: 100%; border: 0; }
+  .yt-link { margin-top: 12px; font-size: 13px; color: var(--muted); }
+  .yt-link a { color: var(--teal); font-weight: 700; }
+  .chapters { background: var(--card); border: 1px solid var(--border); border-radius: 14px; padding: 16px 0 8px; }
+  .chapters h2 { font-size: 13px; font-weight: 800; letter-spacing: .1em; text-transform: uppercase; color: var(--teal); margin: 0 18px 8px; }
+  .chapters ol { list-style: none; margin: 0; padding: 0; max-height: 520px; overflow-y: auto; }
+  .chapters button { width: 100%; display: flex; gap: 12px; align-items: baseline; text-align: left; background: none; border: 0;
+                     font: 600 14px var(--font); color: var(--text); padding: 8px 18px; cursor: pointer; }
+  .chapters button:hover { background: var(--soft); }
+  .chapters button[aria-current="true"] { background: rgba(255,198,0,.18); }
+  .chapters .t { font: 700 12px var(--mono); color: var(--gold-deep); min-width: 38px; }
+
+  /* language accordion */
+  .pick { font-size: 12px; font-weight: 800; letter-spacing: .1em; text-transform: uppercase; color: var(--teal); margin: 0 0 12px; }
+  .langs { display: flex; flex-direction: column; gap: 14px; }
+  details.lang { background: var(--card); border: 1px solid var(--border); border-radius: 16px; overflow: hidden; }
+  details.lang[open] { border-color: var(--navy); box-shadow: 0 10px 30px rgba(11,28,46,.08); }
+  details.lang summary { list-style: none; cursor: pointer; display: flex; align-items: center; gap: 14px; padding: 16px 20px; }
+  details.lang summary::-webkit-details-marker { display: none; }
+  details.lang summary:hover { background: var(--soft); }
+  .lang .flag { flex-shrink: 0; width: 44px; height: 32px; border-radius: 8px; display: grid; place-items: center;
+                font: 800 13px var(--font); background: var(--navy); color: var(--logo-gold); letter-spacing: .04em; }
+  .lang .st { display: flex; flex-direction: column; min-width: 0; flex: 1; }
+  .lang .st b { font-size: 17px; color: var(--navy); }
+  .lang .st span { font-size: 13px; color: var(--muted); }
+  .lang .chev { width: 12px; height: 12px; border-right: 2.5px solid var(--navy); border-bottom: 2.5px solid var(--navy);
+                transform: rotate(45deg); transition: transform .2s; margin-right: 6px; }
+  details.lang[open] .chev { transform: rotate(-135deg); }
+  .lang-body { padding: 4px 20px 22px; }
+
+  .about { padding-block: 0 56px; }
+  .cards { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 16px; }
+  @media (max-width: 760px) { .cards { grid-template-columns: 1fr; } }
+  .card { background: var(--card); border: 1px solid var(--border); border-radius: 12px; padding: 20px; }
+  .card h3 { font-size: 16px; font-weight: 800; color: var(--navy); margin: 0 0 6px; }
+  .card p { font-size: 14px; color: var(--muted); }
+
+  .close { background: var(--navy); color: #fff; padding-block: 48px; }
+  .close-in { display: flex; justify-content: space-between; align-items: center; gap: 24px; flex-wrap: wrap; }
+  .close h2 { color: #fff; margin: 0 0 6px; font-size: clamp(22px, 3vw, 30px); }
+  .close p { color: rgba(255,255,255,.72); font-size: 15px; max-width: 56ch; }
+  .cta-row { display: flex; gap: 12px; flex-wrap: wrap; }
+  footer { background: var(--navy); color: rgba(255,255,255,.5); font-size: 12.5px; border-top: 1px solid rgba(255,255,255,.12); }
+  footer .wrap { display: flex; justify-content: space-between; gap: 12px; flex-wrap: wrap; padding-block: 18px; }
+</style>
+</head>
+<body>
+
+<div class="top">
+  <div class="wrap">
+    <div class="nav">
+      <a class="brand" href="/landing" target="_top" aria-label="GAMASKILL home">
+        <div class="logo" aria-hidden="true">
+          <svg width="38" height="40" viewBox="0 -38 320 341"><path fill="#FFFFFF" d="M205 20 H78 L7 91 V130 H43 V106 L93 56 H205 Z"/><path fill="#FFFFFF" d="M7 166 V225 L78 296 H197 L267 226 V161 L249 143 H179 L143 179 H231 V211 L182 260 H93 L43 210 V166 Z"/><path fill="#FFC400" d="M205 20 H277 V92 H241 V81 L143 179 L117.5 153.5 L215 56 H205 Z"/><rect x="277" y="-31" width="36" height="36" fill="#FFC400"/></svg>
+        </div>
+        <div>
+          <div class="brand-name">GAMA<span class="gold-t">SKILL</span></div>
+          <div class="brand-tag">Gateway for Adaptive Mastery and Advancement of Skills</div>
+        </div>
+      </a>
+      <div class="nav-actions">
+        <a class="nav-link" href="/landing?go=career" target="_top">Career path</a>
+        <a class="nav-link" href="/landing?go=how" target="_top">How it works</a>
+        <a class="nav-link" href="/landing?go=inside" target="_top">What's inside</a>
+        <a class="nav-link" href="/philosophy" target="_top">Philosophy</a>
+        <a class="nav-link" href="/tutorial" target="_top" aria-current="page">Tutorial</a>
+        <a class="btn line sm" href="/login" target="_top">Sign In</a>
+        <a class="btn gold sm" href="/register" target="_top">Create Account</a>
+      </div>
+    </div>
+
+    <div class="hero">
+      <a class="btn line sm" href="/landing" target="_top">← Back to home</a>
+      <p class="eyebrow">Tutorial · Learner walkthrough</p>
+      <h1>See GAMASKILL from sign-up to <span class="gold-t">mastery</span></h1>
+      <p class="lede">A 7-minute tour for learners, in English or Bahasa Indonesia: why GAMASKILL is built on andragogy and heutagogy, then every step of the path, from the Placement Test to the loop that runs until no gap remains.</p>
+      <p class="guide-dl" style="margin:14px 0 0;display:flex;flex-wrap:wrap;align-items:center;gap:10px">
+        <a class="btn line sm" href="/app/static/guide/Panduan_Pengguna_GAMASKILL.pdf" target="_blank" rel="noopener">📘 Download the user guide (PDF)</a>
+        <span style="font-size:13px;opacity:.75">Prefer reading? Step-by-step guide in Bahasa Indonesia · 10.7 MB</span>
+      </p>
+    </div>
+  </div>
+</div>
+
+<section class="watch">
+  <div class="wrap">
+    <p class="pick">Choose your language · <span lang="id">Pilih bahasa</span></p>
+    <div class="langs" id="langs"></div>
+  </div>
+</section>
+
+<section class="about">
+  <div class="wrap cards">
+    <div class="card"><h3>Know your level</h3><p>One Placement Test shows your level, C1 to C6, on every competency unit of your role.</p></div>
+    <div class="card"><h3>Learn only the gap</h3><p>Reading, Practice, Cornell Notes and Reflection focus on the units still below target.</p></div>
+    <div class="card"><h3>Check until no gap</h3><p>A Post-Test, then short re-evaluations of the units still below target, until every unit is mastered.</p></div>
+  </div>
+</section>
+
+<section class="close">
+  <div class="wrap close-in">
+    <div>
+      <h2>Ready to find your own gap?</h2>
+      <p>Create an account and take the Placement Test.</p>
+    </div>
+    <div class="cta-row">
+      <a class="btn gold" href="/register" target="_top">Create Account</a>
+      <a class="btn line" href="/landing" target="_top">← Back to home</a>
+    </div>
+  </div>
+</section>
+<footer><div class="wrap"><span>GAMASKILL · Gateway for Adaptive Mastery and Advancement of Skills</span><span>&copy; DTETI UGM 2026</span></div></footer>
+
+<script>
+  // Two language versions in an accordion: one open at a time; the player is only loaded while its panel is open,
+  // and closing a panel stops its video. Chapters (seconds) restart that player at the chosen point.
+  const LANGS = [
+    { key: "en", lang: "en", flag: "EN", title: "English", sub: "Narrated in English · 6:43", video: "Y1PfitxmGVI",
+      watch: "Trouble playing it here?", yt: "Watch on YouTube ↗", head: "Chapters",
+      chapters: [["Introduction", 0], ["Why GAMASKILL", 11], ["Landing page", 75], ["Sign up", 94], ["Sign in", 109],
+        ["Onboarding", 118], ["Career path", 132], ["Placement Test", 179], ["Your starting profile", 227],
+        ["Reading Materials", 242], ["Practice", 259], ["Practice feedback", 289], ["Cornell Notes", 308],
+        ["Self-test", 337], ["Reflection", 350], ["Data Analytics & Engagement", 363], ["The loop until no gap remains", 382]] },
+    { key: "id", lang: "id", flag: "ID", title: "Bahasa Indonesia", sub: "Narasi bahasa Indonesia · 7:43", video: "IvlbxCGc8gU",
+      watch: "Video tidak bisa diputar di sini?", yt: "Tonton di YouTube ↗", head: "Bagian video",
+      chapters: [["Pendahuluan", 0], ["Mengapa GAMASKILL", 12], ["Landing page", 94], ["Pendaftaran", 113], ["Sign in", 130],
+        ["Onboarding", 141], ["Career path", 158], ["Placement Test", 206], ["Profil awal Anda", 256],
+        ["Reading Materials", 274], ["Practice", 297], ["Feedback Practice", 328], ["Cornell Notes", 349],
+        ["Self-test", 384], ["Reflection", 401], ["Data Analytics & Engagement", 416], ["Loop sampai tidak ada gap", 439]] },
+  ];
+  const embed = (id, start, autoplay) => `https://www.youtube-nocookie.com/embed/${id}?rel=0&modestbranding=1&cc_load_policy=0&iv_load_policy=3`
+    + (autoplay ? "&autoplay=1" : "") + (start ? `&start=${start}` : "");
+  const mmss = (s) => Math.floor(s / 60) + ":" + String(s % 60).padStart(2, "0");
+  const box = document.getElementById("langs");
+  LANGS.forEach((L) => {
+    const d = document.createElement("details");
+    d.className = "lang"; d.id = "lang-" + L.key; d.lang = L.lang;
+    d.innerHTML = `
+      <summary><span class="flag">${L.flag}</span><span class="st"><b>${L.title}</b><span>${L.sub}</span></span><span class="chev" aria-hidden="true"></span></summary>
+      <div class="lang-body watch-grid">
+        <div>
+          <div class="player"></div>
+          <p class="yt-link">${L.watch} <a href="https://www.youtube.com/watch?v=${L.video}" target="_blank" rel="noopener">${L.yt}</a></p>
+        </div>
+        <nav class="chapters" aria-label="${L.head}"><h2>${L.head}</h2><ol></ol></nav>
+      </div>`;
+    const player = d.querySelector(".player"), list = d.querySelector("ol");
+    const load = (start, autoplay) => {
+      player.innerHTML = `<iframe title="GAMASKILL tutorial (${L.title})" src="${embed(L.video, start, autoplay)}"
+        allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture; fullscreen"
+        allowfullscreen referrerpolicy="strict-origin-when-cross-origin"></iframe>`;
+    };
+    L.chapters.forEach(([name, s]) => {
+      const li = document.createElement("li");
+      li.innerHTML = `<button type="button"><span class="t">${mmss(s)}</span><span>${name}</span></button>`;
+      li.querySelector("button").addEventListener("click", (e) => {
+        list.querySelectorAll("button").forEach((b) => b.removeAttribute("aria-current"));
+        e.currentTarget.setAttribute("aria-current", "true");
+        load(s, true);
+      });
+      list.appendChild(li);
+    });
+    d.addEventListener("toggle", () => {
+      if (d.open) {
+        box.querySelectorAll("details.lang").forEach((o) => { if (o !== d && o.open) o.open = false; });
+        if (!player.firstChild) load(0, false);
+      } else {
+        player.innerHTML = "";                                     // stop the video when the panel closes
+        list.querySelectorAll("button").forEach((b) => b.removeAttribute("aria-current"));
+      }
+      setTimeout(fitFrame, 50);
+    });
+    box.appendChild(d);
+  });
+  // both panels start collapsed; a link can still open one directly (#id / #en)
+  const want = (location.hash || "").replace("#", "");
+  if (want === "id" || want === "en") document.getElementById("lang-" + want).open = true;
+
+  // Rendered inside an iframe (pages/tutorial.py), as the landing page is: keep the frame as tall as
+  // the content, and let menu links leave the frame.
+  function fitFrame() {
+    if (window.frameElement) window.frameElement.style.height = Math.ceil(document.body.getBoundingClientRect().height) + "px";
+  }
+  document.addEventListener("click", (e) => {
+    const link = e.target.closest('a[target="_top"]');
+    if (!link) return;
+    e.preventDefault();
+    const outer = window.parent.document;
+    const a = outer.createElement("a");
+    a.href = link.getAttribute("href");
+    outer.body.appendChild(a);
+    a.click();
+  });
+  window.addEventListener("load", fitFrame);
+  window.addEventListener("resize", fitFrame);
+  if (document.fonts && document.fonts.ready) document.fonts.ready.then(fitFrame);
+  fitFrame();
+</script>
+</body>
+</html>

@@ -1,0 +1,20 @@
+[client]
+# Disable auto-page discovery dari folder pages/
+showPagesInSidebar = false
+
+[logger]
+level = "info"
+
+[theme]
+# Mirrors the design tokens in assets/css/main.css / utils/theme.py - this
+# is what native widgets main.css doesn't restyle (progress bar, radio/
+# checkbox selection dot, slider) actually render with.
+primaryColor = "#0B1C2E"
+backgroundColor = "#F6F6F3"
+secondaryBackgroundColor = "#EFEFEA"
+textColor = "#1C2127"
+font = "sans serif"
+
+[server]
+# Serves frontend/static/ at /app/static/ (the animated logo on the login and register panels).
+enableStaticServing = true

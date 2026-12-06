@@ -1,0 +1,48 @@
+2026-12-05 23:54:42,228 [INFO] [unit=J.620100.010] starting DBN inference | prior=C1=0.3400 C2=0.2700 C3=0.1900 C4=0.1200 C5=0.0600 C6=0.0200 | observations=[('C1', True), ('C2', True), ('C3', True), ('C4', True), ('C5', True), ('C6', True)]
+2026-12-05 23:54:42,228 [INFO] [unit=J.620100.010] t0 obs=(level=C1, correct) -> posterior: C1=0.2896 C2=0.2689 C3=0.2067 C4=0.1384 C5=0.0723 C6=0.0241
+2026-12-05 23:54:42,228 [INFO] [unit=J.620100.010] t1 obs=(level=C2, correct) -> posterior: C1=0.1601 C2=0.2639 C3=0.2435 C4=0.1854 C5=0.1039 C6=0.0431
+2026-12-05 23:54:42,228 [INFO] [unit=J.620100.010] t2 obs=(level=C3, correct) -> posterior: C1=0.0664 C2=0.1778 C3=0.2691 C4=0.2509 C5=0.1566 C6=0.0793
+2026-12-05 23:54:42,229 [INFO] [unit=J.620100.010] t3 obs=(level=C4, correct) -> posterior: C1=0.0217 C2=0.0854 C3=0.2012 C4=0.3113 C5=0.2341 C6=0.1463
+2026-12-05 23:54:42,229 [INFO] [unit=J.620100.010] t4 obs=(level=C5, correct) -> posterior: C1=0.0059 C2=0.0321 C3=0.1082 C4=0.2636 C5=0.3243 C6=0.2660
+2026-12-05 23:54:42,229 [INFO] [unit=J.620100.010] t5 obs=(level=C6, correct) -> posterior: C1=0.0015 C2=0.0103 C3=0.0469 C4=0.1659 C5=0.3164 C6=0.4591
+2026-12-05 23:54:42,229 [INFO] [unit=J.620100.010] inferred Knowledge Level = C6
+2026-12-05 23:54:42,310 [INFO] [unit=J.620100.019] starting DBN inference | prior=C1=0.3400 C2=0.2700 C3=0.1900 C4=0.1200 C5=0.0600 C6=0.0200 | observations=[('C1', False), ('C2', False), ('C3', False), ('C4', False), ('C5', False), ('C6', False)]
+2026-12-05 23:54:42,310 [INFO] [unit=J.620100.019] t0 obs=(level=C1, wrong) -> posterior: C1=0.5023 C2=0.2735 C3=0.1363 C4=0.0608 C5=0.0203 C6=0.0068
+2026-12-05 23:54:42,310 [INFO] [unit=J.620100.019] t1 obs=(level=C2, wrong) -> posterior: C1=0.6191 C2=0.2544 C3=0.0886 C4=0.0292 C5=0.0070 C6=0.0017
+2026-12-05 23:54:42,310 [INFO] [unit=J.620100.019] t2 obs=(level=C3, wrong) -> posterior: C1=0.6390 C2=0.2817 C3=0.0618 C4=0.0144 C5=0.0026 C6=0.0005
+2026-12-05 23:54:42,310 [INFO] [unit=J.620100.019] t3 obs=(level=C4, wrong) -> posterior: C1=0.6056 C2=0.3146 C3=0.0689 C4=0.0096 C5=0.0012 C6=0.0002
+2026-12-05 23:54:42,310 [INFO] [unit=J.620100.019] t4 obs=(level=C5, wrong) -> posterior: C1=0.5565 C2=0.3435 C3=0.0870 C4=0.0121 C5=0.0009 C6=0.0001
+2026-12-05 23:54:42,311 [INFO] [unit=J.620100.019] t5 obs=(level=C6, wrong) -> posterior: C1=0.5038 C2=0.3667 C3=0.1102 C4=0.0179 C5=0.0014 C6=0.0001
+2026-12-05 23:54:42,311 [INFO] [unit=J.620100.019] inferred Knowledge Level = C1
+2026-12-05 23:54:42,315 [INFO] [unit=J.620100.016] starting DBN inference | prior=C1=0.3400 C2=0.2700 C3=0.1900 C4=0.1200 C5=0.0600 C6=0.0200 | observations=[('C1', True), ('C2', True), ('C3', False), ('C4', True), ('C5', True), ('C6', True)]
+2026-12-05 23:54:42,315 [INFO] [unit=J.620100.016] t0 obs=(level=C1, correct) -> posterior: C1=0.2896 C2=0.2689 C3=0.2067 C4=0.1384 C5=0.0723 C6=0.0241
+2026-12-05 23:54:42,315 [INFO] [unit=J.620100.016] t1 obs=(level=C2, correct) -> posterior: C1=0.1601 C2=0.2639 C3=0.2435 C4=0.1854 C5=0.1039 C6=0.0431
+2026-12-05 23:54:42,315 [INFO] [unit=J.620100.016] t2 obs=(level=C3, wrong) -> posterior: C1=0.2500 C2=0.3593 C3=0.2120 C4=0.1160 C5=0.0469 C6=0.0158
+2026-12-05 23:54:42,316 [INFO] [unit=J.620100.016] t3 obs=(level=C4, correct) -> posterior: C1=0.1159 C2=0.2553 C3=0.2541 C4=0.2222 C5=0.1078 C6=0.0449
+2026-12-05 23:54:42,316 [INFO] [unit=J.620100.016] t4 obs=(level=C5, correct) -> posterior: C1=0.0436 C2=0.1360 C3=0.2029 C4=0.2760 C5=0.2209 C6=0.1205
+2026-12-05 23:54:42,316 [INFO] [unit=J.620100.016] t5 obs=(level=C6, correct) -> posterior: C1=0.0141 C2=0.0574 C3=0.1194 C4=0.2339 C5=0.2913 C6=0.2840
+2026-12-05 23:54:42,316 [INFO] [unit=J.620100.016] inferred Knowledge Level = C5
+2026-12-05 23:54:42,319 [INFO] [unit=J.620100.015] starting DBN inference | prior=C1=0.3400 C2=0.2700 C3=0.1900 C4=0.1200 C5=0.0600 C6=0.0200 | observations=[('C1', True), ('C2', True), ('C3', False), ('C4', True), ('C5', False), ('C6', False)]
+2026-12-05 23:54:42,319 [INFO] [unit=J.620100.015] t0 obs=(level=C1, correct) -> posterior: C1=0.2896 C2=0.2689 C3=0.2067 C4=0.1384 C5=0.0723 C6=0.0241
+2026-12-05 23:54:42,319 [INFO] [unit=J.620100.015] t1 obs=(level=C2, correct) -> posterior: C1=0.1601 C2=0.2639 C3=0.2435 C4=0.1854 C5=0.1039 C6=0.0431
+2026-12-05 23:54:42,319 [INFO] [unit=J.620100.015] t2 obs=(level=C3, wrong) -> posterior: C1=0.2500 C2=0.3593 C3=0.2120 C4=0.1160 C5=0.0469 C6=0.0158
+2026-12-05 23:54:42,319 [INFO] [unit=J.620100.015] t3 obs=(level=C4, correct) -> posterior: C1=0.1159 C2=0.2553 C3=0.2541 C4=0.2222 C5=0.1078 C6=0.0449
+2026-12-05 23:54:42,319 [INFO] [unit=J.620100.015] t4 obs=(level=C5, wrong) -> posterior: C1=0.1335 C2=0.2939 C3=0.2819 C4=0.2059 C5=0.0643 C6=0.0206
+2026-12-05 23:54:42,319 [INFO] [unit=J.620100.015] t5 obs=(level=C6, wrong) -> posterior: C1=0.1332 C2=0.3008 C3=0.2920 C4=0.2033 C5=0.0586 C6=0.0122
+2026-12-05 23:54:42,319 [INFO] [unit=J.620100.015] inferred Knowledge Level = C2
+2026-12-05 23:54:42,323 [INFO] [unit=J.620100.017] starting DBN inference | prior=C1=0.3400 C2=0.2700 C3=0.1900 C4=0.1200 C5=0.0600 C6=0.0200 | observations=[('C1', False), ('C2', False), ('C3', True), ('C4', True), ('C5', False), ('C6', False)]
+2026-12-05 23:54:42,323 [INFO] [unit=J.620100.017] t0 obs=(level=C1, wrong) -> posterior: C1=0.5023 C2=0.2735 C3=0.1363 C4=0.0608 C5=0.0203 C6=0.0068
+2026-12-05 23:54:42,323 [INFO] [unit=J.620100.017] t1 obs=(level=C2, wrong) -> posterior: C1=0.6191 C2=0.2544 C3=0.0886 C4=0.0292 C5=0.0070 C6=0.0017
+2026-12-05 23:54:42,323 [INFO] [unit=J.620100.017] t2 obs=(level=C3, correct) -> posterior: C1=0.3951 C2=0.3243 C3=0.1826 C4=0.0726 C5=0.0199 C6=0.0055
+2026-12-05 23:54:42,323 [INFO] [unit=J.620100.017] t3 obs=(level=C4, correct) -> posterior: C1=0.2116 C2=0.2836 C3=0.2551 C4=0.1726 C5=0.0582 C6=0.0188
+2026-12-05 23:54:42,323 [INFO] [unit=J.620100.017] t4 obs=(level=C5, wrong) -> posterior: C1=0.2253 C2=0.3131 C3=0.2650 C4=0.1535 C5=0.0347 C6=0.0084
+2026-12-05 23:54:42,323 [INFO] [unit=J.620100.017] t5 obs=(level=C6, wrong) -> posterior: C1=0.2176 C2=0.3208 C3=0.2701 C4=0.1526 C5=0.0337 C6=0.0052
+2026-12-05 23:54:42,323 [INFO] [unit=J.620100.017] inferred Knowledge Level = C2
+2026-12-05 23:54:42,326 [INFO] [unit=J.620100.005] starting DBN inference | prior=C1=0.3400 C2=0.2700 C3=0.1900 C4=0.1200 C5=0.0600 C6=0.0200 | observations=[('C1', True), ('C2', False), ('C3', False), ('C4', False), ('C5', False), ('C6', False)]
+2026-12-05 23:54:42,327 [INFO] [unit=J.620100.005] t0 obs=(level=C1, correct) -> posterior: C1=0.2896 C2=0.2689 C3=0.2067 C4=0.1384 C5=0.0723 C6=0.0241
+2026-12-05 23:54:42,327 [INFO] [unit=J.620100.005] t1 obs=(level=C2, wrong) -> posterior: C1=0.4458 C2=0.2865 C3=0.1550 C4=0.0766 C5=0.0286 C6=0.0076
+2026-12-05 23:54:42,327 [INFO] [unit=J.620100.005] t2 obs=(level=C3, wrong) -> posterior: C1=0.5160 C2=0.3238 C3=0.1092 C4=0.0384 C5=0.0104 C6=0.0023
+2026-12-05 23:54:42,327 [INFO] [unit=J.620100.005] t3 obs=(level=C4, wrong) -> posterior: C1=0.5104 C2=0.3509 C3=0.1100 C4=0.0234 C5=0.0044 C6=0.0008
+2026-12-05 23:54:42,327 [INFO] [unit=J.620100.005] t4 obs=(level=C5, wrong) -> posterior: C1=0.4771 C2=0.3699 C3=0.1250 C4=0.0248 C5=0.0028 C6=0.0004
+2026-12-05 23:54:42,327 [INFO] [unit=J.620100.005] t5 obs=(level=C6, wrong) -> posterior: C1=0.4355 C2=0.3835 C3=0.1456 C4=0.0317 C5=0.0034 C6=0.0003
+2026-12-05 23:54:42,327 [INFO] [unit=J.620100.005] inferred Knowledge Level = C1
