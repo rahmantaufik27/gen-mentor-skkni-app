@@ -260,6 +260,18 @@ def render_sidebar_nav(active: str, submenus: dict = None, badges: dict = None):
                     for entry in entries:
                         _render_submenu_entry(item["key"], entry, active)
 
+        # Learner guide (PDF in frontend/static/guide, served by Streamlit at /app/static/)
+        st.markdown(
+            f'<div class="gm-nav-section-label">Help</div>'
+            f'<a class="gm-nav-guide" href="{USER_GUIDE_URL}" target="_blank" rel="noopener">'
+            '<span aria-hidden="true">📘</span> User guide (PDF)'
+            '<small>Bahasa Indonesia · opens in a new tab</small></a>',
+            unsafe_allow_html=True,
+        )
+
+
+USER_GUIDE_URL = "/app/static/guide/Panduan_Pengguna_GAMASKILL.pdf"
+
 
 def _clear_material_detail_route():
     if "material_id" in st.query_params:

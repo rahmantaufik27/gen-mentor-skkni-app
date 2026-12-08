@@ -118,30 +118,64 @@ def _subtopic_nav(subtopics, base, mine, sel, sel_key):
                     '“For you” is a short part written for you.</div>', unsafe_allow_html=True)
 
 
+_GEN_KEY = "md_generating"   # (unit_code, idx, started_at) while a Generate run is in progress
+_GEN_STALE_S = 900           # a flag older than this was left by an interrupted run; ignore it
+
+
+def _gen_steps(stage: int) -> str:
+    """Two-step progress with a spinner on the active step and an indeterminate bar."""
+    spin = '<span class="gm-md-spin" aria-hidden="true"></span>'
+    one = (f'<div class="on">{spin}1 of 2 · Writing the material… about a minute</div>' if stage == 1
+           else '<div class="done">✓ 1 of 2 · Material written</div>')
+    two = (f'<div class="on">{spin}2 of 2 · Writing your “For you” part… about 20 seconds</div>' if stage == 2
+           else '<div>2 of 2 · Your “For you” part</div>')
+    return (f'<div class="gm-md-steps" role="status" aria-live="polite">{one}{two}'
+            '<div class="gm-md-bar" aria-hidden="true"><i></i></div></div>')
+
+
 def _generate_card(unit_code, competency_name, idx, title):
+    flag = st.session_state.get(_GEN_KEY)
+    if flag and time.time() - flag[2] > _GEN_STALE_S:
+        st.session_state.pop(_GEN_KEY, None)
+        flag = None
+    running = bool(flag) and flag[:2] == (unit_code, idx)
+
     with st.container(key="gm_md_gen"):
-        st.markdown(f'<span class="gm-md-tag">Not generated yet</span><h2 class="gm-md-h2" lang="id">{escape(title)}</h2>'
+        tag = '<span class="gm-md-tag run">Generating…</span>' if running else '<span class="gm-md-tag">Not generated yet</span>'
+        st.markdown(f'{tag}<h2 class="gm-md-h2" lang="id">{escape(title)}</h2>'
                     '<p class="gm-md-p">Nobody has opened this subtopic yet. Generate writes the material from the '
                     'unit\'s reference texts, then a short “For you” part for you.</p>', unsafe_allow_html=True)
         progress = st.empty()
-        if st.button("Generate", key="gm_md_generate", type="primary"):
-            progress.markdown('<div class="gm-md-steps"><div class="on">1 of 2 · Writing the material… about a minute</div>'
-                              '<div>2 of 2 · Your “For you” part</div></div>', unsafe_allow_html=True)
-            result = generate_subtopic_material(unit_code, competency_name, idx, title)
-            if not result.get("success"):
-                progress.error(result.get("error", "Could not generate the material."))
-                return
+        if running:
+            progress.markdown(_gen_steps(1), unsafe_allow_html=True)
+        clicked = st.button("Generating…" if running else "Generate", key="gm_md_generate", type="primary",
+                            disabled=running)
+        st.markdown('<div class="gm-md-note">About a minute for the material (once, then every learner gets it at '
+                    'once) and about 20 seconds for your part. You can keep this page open while it runs.</div>',
+                    unsafe_allow_html=True)
+
+    if clicked:
+        # Re-render first so the button shows as disabled and the loader is visible,
+        # then do the slow calls on that next run.
+        st.session_state[_GEN_KEY] = (unit_code, idx, time.time())
+        st.rerun()
+    if not running:
+        return
+
+    try:
+        result = generate_subtopic_material(unit_code, competency_name, idx, title)
+        if result.get("success"):
             _forget(("mat", unit_code, idx), ("status", unit_code))
-            progress.markdown('<div class="gm-md-steps"><div class="done">1 of 2 · Material written</div>'
-                              '<div class="on">2 of 2 · Writing your “For you” part… about 20 seconds</div></div>',
-                              unsafe_allow_html=True)
+            progress.markdown(_gen_steps(2), unsafe_allow_html=True)
             fy = write_for_you(unit_code, idx)
             _forget(("fy", unit_code, idx), ("status", unit_code))
             if not fy.get("success"):
                 st.session_state.md_error = fy.get("error", "Could not write your part.")
-            st.rerun()
-        st.markdown('<div class="gm-md-note">About a minute for the material (once, then every learner gets it at '
-                    'once) and about 20 seconds for your part.</div>', unsafe_allow_html=True)
+        else:
+            st.session_state.md_error = result.get("error", "Could not generate the material.")
+    finally:
+        st.session_state.pop(_GEN_KEY, None)
+    st.rerun()
 
 
 def _basis_chips(basis: dict) -> str:

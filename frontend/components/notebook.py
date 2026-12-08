@@ -196,7 +196,10 @@ def _resolve_element(choice, code: str, text: str):
 @st.dialog("File to sheet", width="large")
 def _file_dialog(item: dict, units: list):
     st.markdown('<div class="gm-nb-dlg-h">What question does this answer?</div>', unsafe_allow_html=True)
-    st.markdown(f'<div class="gm-nb-dlg-src"><b>{escape(item["source_line"])}</b><br>{escape(item["text"][:400])}</div>',
+    text = item.get("text") or ""
+    hint = '<div class="gm-nb-dlg-src-hint">Scroll to read the whole item.</div>' if len(text) > 400 else ""
+    st.markdown(f'<div class="gm-nb-dlg-src"><b>{escape(item["source_line"])}</b>'
+                f'<div class="gm-nb-dlg-src-body" tabindex="0">{escape(text)}</div>{hint}</div>',
                 unsafe_allow_html=True)
     codes = [u["code"] for u in units]
     by_code = {u["code"]: u for u in units}

@@ -30,7 +30,6 @@ from services.neo4j_service import get_neo4j_service
 TEST_EMAIL_DOMAIN = "example.com"
 QUIET_AFTER_DAYS = 14
 BLOOM = ["C1", "C2", "C3", "C4", "C5", "C6"]
-_GRAPH_DB = "fix-knowledge-question-base"
 
 STAGE_REGISTERED = "Registered only"
 STAGE_PRE = "Pre-Test done"
@@ -394,7 +393,7 @@ class AdminConsoleService:
             OPTIONAL MATCH (pc)-[:ASSESSED_BY]->(q:EvaluationQuestion)
             RETURN e.text AS element, e.nomor AS nomor, pc.text AS criterion, count(DISTINCT q) AS questions
             ORDER BY nomor, element, criterion
-            """, {"kode": unit_code}, purpose="admin_competency_map", database=_GRAPH_DB)
+            """, {"kode": unit_code}, purpose="admin_competency_map", database=self.neo4j.kg_database)
         elements = defaultdict(list)
         for row in rows:
             if row.get("criterion"):
@@ -411,7 +410,7 @@ class AdminConsoleService:
             RETURN cu.kode AS code, count(DISTINCT e) AS elements, count(DISTINCT pc) AS criteria,
                    sum(CASE WHEN pc IS NOT NULL AND n = 0 THEN 1 ELSE 0 END) AS criteria_without_questions
             ORDER BY code
-            """, purpose="admin_competency_totals", database=_GRAPH_DB)
+            """, purpose="admin_competency_totals", database=self.neo4j.kg_database)
         references = {code: len(self.neo4j.get_existing_learning_materials(code)) for code in (u["code"] for u in units)}
         return {
             "units": units, "unit_code": unit_code,
@@ -473,7 +472,7 @@ class AdminConsoleService:
             MATCH (cu:CompetencyUnit)-[:HAS_ELEMENT]->(:ElementCompetency)
                   -[:HAS_PERFORMANCE_CRITERION]->(:PerformanceCriterion)-[:ASSESSED_BY]->(q:EvaluationQuestion)
             RETURN cu.kode AS code, q.bloom_level AS level, count(DISTINCT q) AS n
-            """, purpose="admin_question_coverage", database=_GRAPH_DB)
+            """, purpose="admin_question_coverage", database=self.neo4j.kg_database)
         coverage = {u["code"]: {level: 0 for level in BLOOM} for u in self.units()}
         for row in coverage_rows:
             if row["code"] in coverage and row["level"] in coverage[row["code"]]:
@@ -570,7 +569,7 @@ class AdminConsoleService:
             checks.append({"service": "PostgreSQL", "used_for": "Accounts, attempts, notes", "ok": False, "detail": str(e)})
         try:
             n = self.neo4j._run_query("MATCH (q:EvaluationQuestion) RETURN count(q) AS n",
-                                      purpose="admin_health", database=_GRAPH_DB)
+                                      purpose="admin_health", database=self.neo4j.kg_database)
             checks.append({"service": "Neo4j", "used_for": "Units, questions, materials", "ok": bool(n),
                            "detail": f"{n[0]['n']} questions in the graph" if n else "No answer from the graph"})
         except Exception as e:

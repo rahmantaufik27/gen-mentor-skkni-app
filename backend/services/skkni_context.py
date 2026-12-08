@@ -25,7 +25,6 @@ from config.database import execute_query
 from services.mastery_service import MasteryService, MASTERED
 from services.neo4j_service import get_neo4j_service
 
-GRAPH_DB = "fix-knowledge-question-base"
 ACTIVE_ROLE, ACTIVE_LEVEL = "Assistant Web Developer", 4  # the one track with content (frontend data/skkni_ladder.py)
 _TTL = 600
 _CONFIG = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "data", "reflection_questions.json")
@@ -97,7 +96,7 @@ def elements(unit_code: str) -> List[Dict]:
             WITH e, pc ORDER BY pc.text
             RETURN e.nomor AS nomor, e.text AS text, collect(pc.text) AS kuk
             ORDER BY nomor, text
-            """, {"k": unit_code}, purpose="skkni_elements", database=GRAPH_DB)
+            """, {"k": unit_code}, purpose="skkni_elements", database=get_neo4j_service().kg_database)
         out = []
         for i, r in enumerate(rows, 1):
             out.append({"nomor": int(r.get("nomor") or i), "text": r.get("text") or "",

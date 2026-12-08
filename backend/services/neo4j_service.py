@@ -106,6 +106,11 @@ class Neo4jService:
             # features (auth, quiz, mastery) keep working; Neo4j sync just no-ops.
             logger.warning("Neo4j config unavailable, integration disabled: %s", str(e))
 
+    @property
+    def kg_database(self) -> str:
+        """Database with the knowledge graph and question bank (`kg_database` in neo4j.ini)."""
+        return (self._params or {}).get("kg_database") or "fix-knowledge-question-base"
+
     def _get_driver(self):
         if self._driver is None:
             self._driver = GraphDatabase.driver(
@@ -257,7 +262,7 @@ class Neo4jService:
             """,
             {"unit_codes": unit_codes},
             purpose=purpose,
-            database="fix-knowledge-question-base",
+            database=self.kg_database,
         )
 
     def get_question_with_answer(self, question_id: str) -> Optional[Dict]:
@@ -277,7 +282,7 @@ class Neo4jService:
             """,
             {"qid": question_id},
             purpose="note_hint_guard",
-            database="fix-knowledge-question-base",
+            database=self.kg_database,
         )
         return records[0] if records else None
 
@@ -308,7 +313,7 @@ class Neo4jService:
             """,
             {"kode": unit_code},
             purpose="generate_learning_material_examples",
-            database="fix-knowledge-question-base",
+            database=self.kg_database,
         )
         seen = set()
         unique_texts = []

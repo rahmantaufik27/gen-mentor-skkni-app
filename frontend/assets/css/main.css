@@ -220,6 +220,28 @@ section[data-testid="stSidebar"] div[data-testid="stMainBlockContainer"] {
     margin: 4px 0 6px 6px;
 }
 
+/* "Help" link to the learner guide PDF, under the sidebar menu */
+.gm-nav-guide {
+    display: block;
+    margin: 0 0 8px;
+    padding: 0.55rem;
+    border-radius: 8px;
+    font-size: 14px;
+    font-weight: 500;
+    line-height: 1.3;
+    color: var(--sidebar-text) !important;
+    text-decoration: none !important;
+}
+.gm-nav-guide span { color: var(--sidebar-text) !important; }
+.gm-nav-guide small {
+    display: block;
+    margin-top: 2px;
+    font-size: 11px;
+    color: var(--sidebar-text-muted) !important;
+}
+.gm-nav-guide:hover { background: rgba(255, 255, 255, 0.08); }
+.gm-nav-guide:focus-visible { outline: 2px solid #FFC600; outline-offset: 2px; }
+
 section[data-testid="stSidebar"] .stButton button {
     justify-content: flex-start !important;
     text-align: left !important;
@@ -2246,6 +2268,10 @@ div.gm-nb-note { padding-left: 0; }
 .gm-nb-dlg-h { font-size: 18px; font-weight: 800; color: var(--primary); margin-bottom: 6px; }
 .gm-nb-dlg-src { border: 1px solid #EEEDE6; background: #FBFAF6; border-radius: 12px; padding: 12px 14px; font-size: 13px; line-height: 1.5; color: var(--text); margin-bottom: 8px; }
 .gm-nb-dlg-src b { font-size: 11.5px; color: #555A61; }
+/* the saved item: full text, scrolls inside the box when long */
+.gm-nb-dlg-src-body { margin-top: 4px; max-height: 240px; overflow-y: auto; white-space: pre-wrap; overflow-wrap: anywhere; padding-right: 6px; }
+.gm-nb-dlg-src-body:focus-visible { outline: 2px solid var(--primary); outline-offset: 2px; border-radius: 4px; }
+.gm-nb-dlg-src-hint { margin-top: 6px; font-size: 11.5px; color: #8A8E94; }
 .gm-nb-dlg-label { font-size: 13px; font-weight: 700; color: var(--primary); }
 .gm-nb-dlg-label span { font-weight: 500; color: #555A61; }
 
@@ -2552,6 +2578,22 @@ div[class*="st-key-gm_nb_btns_"] > div.stElementContainer { width: auto !importa
 .gm-md-steps { display: flex; flex-direction: column; gap: 8px; font-size: 13px; font-weight: 600; color: #A3A6AA; }
 .gm-md-steps .on { color: var(--primary); font-weight: 700; animation: gm-pf-pulse 1.4s ease-in-out infinite; }
 .gm-md-steps .done { color: #155C3A; }
+.gm-md-steps .on { display: flex; align-items: center; gap: 8px; }
+/* spinner on the active step */
+.gm-md-spin { width: 14px; height: 14px; flex: 0 0 14px; border-radius: 50%; border: 2px solid #D5D8DE;
+  border-top-color: var(--primary); animation: gm-md-rot .8s linear infinite; }
+@keyframes gm-md-rot { to { transform: rotate(360deg); } }
+/* indeterminate progress bar under the steps */
+.gm-md-bar { position: relative; height: 4px; margin-top: 4px; max-width: 420px; border-radius: 4px; background: #ECEDE8; overflow: hidden; }
+.gm-md-bar i { position: absolute; top: 0; bottom: 0; width: 35%; border-radius: 4px; background: var(--primary);
+  animation: gm-md-slide 1.3s ease-in-out infinite; }
+@keyframes gm-md-slide { 0% { left: -35%; } 100% { left: 100%; } }
+.gm-md-tag.run { background: #E6ECF7; color: var(--primary); }
+/* Generate button while a run is in progress */
+.st-key-gm_md_generate .stButton button:disabled { opacity: .55; cursor: not-allowed !important; }
+@media (prefers-reduced-motion: reduce) {
+  .gm-md-spin, .gm-md-bar i, .gm-md-steps .on { animation-duration: 3s; }
+}
 
 /* For you */
 .st-key-gm_md_fy { background: #FFF9E0; border: 1px solid #F2DF94; border-radius: 16px; padding: 18px 22px !important; gap: 12px !important; margin-bottom: 14px; }

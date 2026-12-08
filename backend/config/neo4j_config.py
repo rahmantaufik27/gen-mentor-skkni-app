@@ -48,4 +48,8 @@ class Neo4jConfig:
             "user": self.config.get(section, "user"),
             "password": self.config.get(section, "password"),
             "database": self.config.get(section, "database", fallback="neo4j"),
+            # Database holding the SKKNI knowledge graph and question bank. Neo4j
+            # Enterprise keeps it separate; on Community (one user database) set it
+            # to the same value as `database`.
+            "kg_database": self.config.get(section, "kg_database", fallback="fix-knowledge-question-base"),
         }
