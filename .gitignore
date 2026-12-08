@@ -36,4 +36,5 @@ secret.key
 backend/kg_backups/
 backend/storage/quiz_results.json
 docs/
-vid/
+vid/git status --ignored -s
+.tmp.driveupload/
