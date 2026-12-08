@@ -31,6 +31,8 @@ opencode.jsonc
 venv/
 backend/mail.ini
 backend/secret.key
+backend/storage/
+frontend/static/guide/
 *.log
 # learners' uploaded profile photos (personal data)
 backend/storage/profile_photos/
