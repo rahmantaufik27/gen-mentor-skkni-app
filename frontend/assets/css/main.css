@@ -220,28 +220,6 @@ section[data-testid="stSidebar"] div[data-testid="stMainBlockContainer"] {
     margin: 4px 0 6px 6px;
 }
 
-/* "Help" link to the learner guide PDF, under the sidebar menu */
-.gm-nav-guide {
-    display: block;
-    margin: 0 0 8px;
-    padding: 0.55rem;
-    border-radius: 8px;
-    font-size: 14px;
-    font-weight: 500;
-    line-height: 1.3;
-    color: var(--sidebar-text) !important;
-    text-decoration: none !important;
-}
-.gm-nav-guide span { color: var(--sidebar-text) !important; }
-.gm-nav-guide small {
-    display: block;
-    margin-top: 2px;
-    font-size: 11px;
-    color: var(--sidebar-text-muted) !important;
-}
-.gm-nav-guide:hover { background: rgba(255, 255, 255, 0.08); }
-.gm-nav-guide:focus-visible { outline: 2px solid #FFC600; outline-offset: 2px; }
-
 section[data-testid="stSidebar"] .stButton button {
     justify-content: flex-start !important;
     text-align: left !important;

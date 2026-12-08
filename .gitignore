@@ -22,20 +22,14 @@ backend/logs/
 .mcp.json
 .vscode/
 .windsurf/
-vid/
-docs/
 AGENTS.md
 CLAUDE.md
 opencode.jsonc
 .claude/
-venv/
 backend/mail.ini
-backend/secret.key
-backend/storage/
-frontend/static/guide/
 *.log
-# learners' uploaded profile photos (personal data)
-backend/storage/profile_photos/
-# Neo4j database dumps (binary backups; may contain learner data)
-backend/kg_backups/*.dump
-**/.tmp.*/
+*.md
+db.ini
+mail.ini
+neo4j.ini
+secret.key

@@ -23,6 +23,15 @@ inference goes through strategy.new_instance_for_unit(unit_code) first, so
 DBN gets a fresh per-unit instance (see mastery_inference.py) and no
 unit's observations/state can leak into another's.
 
+DBN posterior across the learning loop: each session (Pre-Test, Practice,
+Post-Test, re-evaluation) is one DBN time step per unit. The Pre-Test starts
+from the configured prior; every later session predicts from the stored
+posterior through the transition table, then updates with its answers - see
+infer_dbn_posterior. Every step is appended to user_dbn_posterior_history
+(migration 029) and the latest posterior per user and unit is kept in
+user_dbn_posterior (migration 028) for the next session - see
+save_dbn_posterior. The mastery label is the posterior's most probable state.
+
 Adaptive recommendations between Tests: get_effective_remedial_units()
 (built on get_practice_mastered_units_since_last_test()) is the single
 shared source PracticeService, MaterialsService, and the Practice
@@ -36,14 +45,17 @@ practice_attempts/practice_attempt_units/quiz_attempts tables.
 
 import json
 import os
-from typing import Dict, List, Optional
+from typing import Dict, List, Optional, Tuple
 from uuid import uuid4
+from psycopg2.extras import Json
 from config.database import execute_query
 from services.mastery_inference import (
     MasteryInferenceStrategy,
     ManualMasteryInference,
     DBNMasteryInference,
+    BLOOM_LEVELS,
     bloom_level_rank,
+    observations_from_bloom_correctness,
 )
 from services.quiz_generator import QuizGenerator
 from services.neo4j_service import get_neo4j_service
@@ -154,6 +166,12 @@ class MasteryService:
             target_level, mastery_status.
         """
         strategy = self.resolve_strategy(user_id)
+        # DBN posterior source for this attempt: the Pre-Test starts from the
+        # prior; a Post-Test or re-evaluation continues from the stored posterior.
+        posterior_source = (
+            self._posterior_source_for_attempt(attempt_id)
+            if isinstance(strategy, DBNMasteryInference) else None
+        )
 
         rows = execute_query(
             "SELECT unit_code, bloom_level, is_correct FROM quiz_attempt_details WHERE attempt_id = %s",
@@ -174,7 +192,15 @@ class MasteryService:
             # for DBN so each unit runs its own isolated DBN; a no-op for
             # Manual, which is stateless.
             unit_strategy = strategy.new_instance_for_unit(unit_code)
-            unit_mastery_level = unit_strategy.infer_unit_mastery_level(bloom_correctness)
+            dbn_step = None
+            if isinstance(unit_strategy, DBNMasteryInference):
+                observations = observations_from_bloom_correctness(bloom_correctness)
+                dbn_step = self.infer_dbn_posterior(
+                    unit_strategy, user_id, unit_code, observations, posterior_source,
+                )
+                unit_mastery_level = unit_strategy.label_from_posterior(dbn_step and dbn_step["posterior"])
+            else:
+                unit_mastery_level = unit_strategy.infer_unit_mastery_level(bloom_correctness)
             unit_score = sum(
                 QuizGenerator.BLOOM_SCORES.get(level, 0)
                 for level, correct in bloom_correctness.items() if correct
@@ -197,6 +223,11 @@ class MasteryService:
                     unit_score, mastery_status, unit_mastery_level
                 )
             )
+            if dbn_step is not None:
+                self.save_dbn_posterior(
+                    user_id, unit_code, dbn_step, observations, posterior_source, attempt_id,
+                    unit_strategy.config_fingerprint,
+                )
 
             # Best-effort sync to the Neo4j knowledge graph: (User)-[:MASTERY]->(Unit),
             # MERGEd so re-syncing the same user+unit updates rather than duplicates.
@@ -220,6 +251,103 @@ class MasteryService:
             })
 
         return results
+
+    @staticmethod
+    def _posterior_source_for_attempt(attempt_id: str) -> str:
+        """'pre' for a Pre-Test attempt; 'post' for the Post-Test and its re-evaluation rounds."""
+        rows = execute_query(
+            "SELECT test_stage FROM quiz_attempts WHERE id = %s", (attempt_id,), fetch=True
+        ) or []
+        stage = (rows[0][0] if rows else None) or "pre"
+        return "pre" if stage == "pre" else "post"
+
+    @staticmethod
+    def load_dbn_posterior(user_id: str, unit_code: str) -> Optional[Dict[str, float]]:
+        """The latest stored C1-C6 posterior for this user and unit, or None if there is none."""
+        try:
+            rows = execute_query(
+                "SELECT posterior FROM user_dbn_posterior WHERE user_id = %s AND unit_code = %s",
+                (user_id, unit_code), fetch=True,
+            ) or []
+        except Exception as e:
+            print(f"Warning: Failed to load DBN posterior for user {user_id} unit {unit_code}: {str(e)}")
+            return None
+        if not rows or not rows[0][0]:
+            return None
+        posterior = rows[0][0]
+        if isinstance(posterior, str):
+            posterior = json.loads(posterior)
+        return {state: float(posterior.get(state, 0.0)) for state in BLOOM_LEVELS}
+
+    def infer_dbn_posterior(
+        self, unit_strategy: DBNMasteryInference, user_id: str, unit_code: str,
+        observations: List[Tuple[str, bool]], source: str,
+    ) -> Optional[Dict]:
+        """
+        One DBN step for one unit and session (DBNMasteryInference.filter_session:
+        previous_posterior, belief, likelihood, posterior), or None without
+        observations. The single place deciding where the step starts: the
+        configured prior for the Pre-Test (source 'pre'); otherwise predict
+        from the posterior stored by the previous session. If nothing is
+        stored yet (e.g. the Pre-Test ran under Manual, or before the table
+        existed) it falls back to the prior so mastery inference keeps working.
+        """
+        if not observations:
+            return None
+        previous = None
+        if source != "pre":
+            previous = self.load_dbn_posterior(user_id, unit_code)
+            if previous is None:
+                print(f"Warning: no stored DBN posterior for user {user_id} unit {unit_code} "
+                      f"({source}) - starting from the prior")
+        return unit_strategy.filter_session(observations, previous)
+
+    @staticmethod
+    def save_dbn_posterior(
+        user_id: str, unit_code: str, step: Dict, observations: List[Tuple[str, bool]],
+        source: str, source_id: str, config_fingerprint: str,
+    ) -> None:
+        """
+        Append this DBN step to user_dbn_posterior_history and make its
+        posterior the latest one in user_dbn_posterior, in one statement
+        (both or neither). Best effort: a failure is logged, never raised.
+        """
+        def vector(values):
+            return None if values is None else Json({state: values[state] for state in BLOOM_LEVELS})
+
+        try:
+            execute_query(
+                """
+                WITH history AS (
+                    INSERT INTO user_dbn_posterior_history
+                    (user_id, unit_code, source, source_id, observations, previous_posterior,
+                     belief, likelihood, posterior, config_fingerprint)
+                    VALUES (%(user_id)s, %(unit_code)s, %(source)s, %(source_id)s, %(observations)s,
+                            %(previous_posterior)s, %(belief)s, %(likelihood)s, %(posterior)s,
+                            %(config_fingerprint)s)
+                )
+                INSERT INTO user_dbn_posterior
+                (user_id, unit_code, posterior, source, source_id, config_fingerprint, updated_at)
+                VALUES (%(user_id)s, %(unit_code)s, %(posterior)s, %(source)s, %(source_id)s,
+                        %(config_fingerprint)s, NOW())
+                ON CONFLICT (user_id, unit_code) DO UPDATE SET
+                    posterior = EXCLUDED.posterior, source = EXCLUDED.source,
+                    source_id = EXCLUDED.source_id, config_fingerprint = EXCLUDED.config_fingerprint,
+                    updated_at = EXCLUDED.updated_at
+                """,
+                {
+                    "user_id": user_id, "unit_code": unit_code, "source": source, "source_id": source_id,
+                    "observations": Json([{"level": level, "correct": bool(correct)}
+                                          for level, correct in observations]),
+                    "previous_posterior": vector(step["previous_posterior"]),
+                    "belief": vector(step["belief"]),
+                    "likelihood": vector(step["likelihood"]),
+                    "posterior": vector(step["posterior"]),
+                    "config_fingerprint": config_fingerprint,
+                },
+            )
+        except Exception as e:
+            print(f"Warning: Failed to save DBN posterior for user {user_id} unit {unit_code}: {str(e)}")
 
     def get_user_mastery_summary(self, user_id: str) -> Dict:
         """

@@ -49,7 +49,7 @@ from datetime import datetime
 from config.database import execute_query
 from services.neo4j_service import get_neo4j_service
 from services.quiz_generator import QuizGenerator
-from services.mastery_inference import bloom_level_rank
+from services.mastery_inference import DBNMasteryInference, bloom_level_rank
 from services.mastery_service import MasteryService
 from services.practice_feedback_service import PracticeFeedbackService
 from psycopg2.extras import Json
@@ -391,10 +391,11 @@ class PracticeService:
         snapshot only, distinct from and never written to
         user_mastery_level.
 
-        Each unit's observations are its own answered questions in quiz
-        order (may repeat the same Bloom level - Practice, unlike Test,
-        can serve several questions at one unit's current level in a
-        single session) - kept fully separate per unit via
+        Each unit's observations are all of its questions served this
+        session, in quiz order, as one batch: a question left unanswered
+        counts as wrong, as in Test (see QuizService.complete_quiz) - but
+        only for a unit the learner answered at least one question of; a
+        unit left untouched is not inferred at all. Kept fully separate per unit via
         strategy.new_instance_for_unit(unit_code), so no unit's
         observations/state ever mix with another's.
 
@@ -404,19 +405,38 @@ class PracticeService:
             nothing to infer from, e.g. Manual with zero correct answers).
         """
         observations_by_unit: Dict[str, List[Tuple[str, bool]]] = {}
+        answered_units = set()
         answers_by_index = {a["question_index"]: a for a in answers}
         for idx, question in enumerate(questions):
             answer = answers_by_index.get(idx)
-            if not answer:
-                continue
             unit_code = _truncate_unit_code(question["unit_code"])
-            observations_by_unit.setdefault(unit_code, []).append((question["bloom_level"], answer["is_correct"]))
+            if answer:
+                answered_units.add(unit_code)
+            observations_by_unit.setdefault(unit_code, []).append(
+                (question["bloom_level"], bool(answer and answer["is_correct"]))
+            )
+        observations_by_unit = {
+            unit_code: observations for unit_code, observations in observations_by_unit.items()
+            if unit_code in answered_units
+        }
 
         strategy = self.mastery_service.resolve_strategy(user_id)
         unit_mastery: Dict[str, Optional[str]] = {}
+        # DBN only: each unit predicts from its stored posterior, then
+        # updates with this session's answers (see
+        # MasteryService.infer_dbn_posterior); the step is saved once this
+        # session's practice_attempts row exists.
+        dbn_steps: Dict[str, Tuple[Dict, str]] = {}
         for unit_code, observations in observations_by_unit.items():
             unit_strategy = strategy.new_instance_for_unit(unit_code)
-            unit_mastery[unit_code] = unit_strategy.infer_from_observations(observations)
+            if isinstance(unit_strategy, DBNMasteryInference):
+                step = self.mastery_service.infer_dbn_posterior(
+                    unit_strategy, user_id, unit_code, observations, "practice"
+                )
+                dbn_steps[unit_code] = (step, unit_strategy.config_fingerprint)
+                unit_mastery[unit_code] = unit_strategy.label_from_posterior(step["posterior"])
+            else:
+                unit_mastery[unit_code] = unit_strategy.infer_from_observations(observations)
 
         attempt_id = str(uuid4())
         execute_query(
@@ -436,6 +456,10 @@ class PracticeService:
                 VALUES (%s, %s, %s, %s)
                 """,
                 (str(uuid4()), attempt_id, unit_code, level),
+            )
+        for unit_code, (step, fingerprint) in dbn_steps.items():
+            self.mastery_service.save_dbn_posterior(
+                user_id, unit_code, step, observations_by_unit[unit_code], "practice", attempt_id, fingerprint
             )
 
         return unit_mastery
