@@ -16,17 +16,17 @@ try:
         print("✓ quiz_attempts exists")
     else:
         print("✗ quiz_attempts MISSING")
-    
+
     if 'quiz_attempt_details' in tables:
         print("✓ quiz_attempt_details exists")
     else:
         print("✗ quiz_attempt_details MISSING")
-    
+
     if 'user_mastery' in tables:
         print("✓ user_mastery exists")
     else:
-        print("✗ user_mastery MISSING")
-        
+        print("✗ user_mastery MISSING")        
+
 except Exception as e:
     print(f"Error checking tables: {e}")
     sys.exit(1)

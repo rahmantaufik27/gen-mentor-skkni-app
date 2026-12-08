@@ -268,9 +268,9 @@ class PosteriorChainTest(unittest.TestCase):
         # Units with no observations get no state.
         self.assertEqual(list(self.db.latest), [(USER, self.unit)])
 
-    def test_practice_counts_skipped_questions_as_wrong_in_answered_units(self):
+    def test_practice_counts_skipped_questions_as_wrong_in_every_unit(self):
         # The real session: unit .010 answered only C3, C5, C6 (all correct), C1/C2/C4
-        # skipped; another unit served but not touched at all.
+        # skipped; another unit served but every question skipped.
         pattern = [0, 0, 1, 0, 1, 1]
         self.run_test(PRE_ID, "pre", {lvl: bool(a) for lvl, a in zip(BLOOM_LEVELS, pattern)})
 
@@ -280,8 +280,20 @@ class PosteriorChainTest(unittest.TestCase):
         answers = [{"question_index": BLOOM_LEVELS.index(lvl), "is_correct": True} for lvl in ("C3", "C5", "C6")]
         levels = self.practice._save_practice_attempt(USER, questions, answers, 12, 3, 0, 0, session_id="s-2")
 
-        self.assertEqual(list(levels), [self.unit])  # untouched unit not inferred
-        pre_row, practice_row = self.db.history
+        self.assertEqual(list(levels), [self.unit, other_unit])  # fully skipped unit is inferred too
+        pre_row, practice_row, skipped_row = self.db.history
+        # Fully skipped unit: six wrong observations [0,0,0,0,0,0], same DBN step as any other.
+        all_wrong = [(lvl, False) for lvl in BLOOM_LEVELS]
+        self.assertEqual(skipped_row["unit_code"], other_unit)
+        self.assertEqual(skipped_row["source"], "practice")
+        self.assertEqual(skipped_row["observations"], [{"level": lvl, "correct": False} for lvl in BLOOM_LEVELS])
+        # No stored posterior for that unit yet, so the step starts from the prior.
+        self.assertIsNone(skipped_row["previous_posterior"])
+        expected_skipped = self.dbn.update(self.dbn.config["prior"], self.dbn.likelihood(all_wrong))
+        self.assertVector(skipped_row["likelihood"], self.dbn.likelihood(all_wrong))
+        self.assertVector(skipped_row["posterior"], expected_skipped)
+        self.assertEqual(levels[other_unit], DBNMasteryInference.label_from_posterior(expected_skipped))
+        self.assertVector(self.db.latest[(USER, other_unit)]["posterior"], expected_skipped)
         self.assertEqual(practice_row["observations"],
                          [{"level": lvl, "correct": bool(a)} for lvl, a in zip(BLOOM_LEVELS, pattern)])
         # Six questions multiplied: same likelihood as the Pre-Test, not 0.00504 / 0.4347.

@@ -393,9 +393,10 @@ class PracticeService:
 
         Each unit's observations are all of its questions served this
         session, in quiz order, as one batch: a question left unanswered
-        counts as wrong, as in Test (see QuizService.complete_quiz) - but
-        only for a unit the learner answered at least one question of; a
-        unit left untouched is not inferred at all. Kept fully separate per unit via
+        counts as wrong, as in Test (see QuizService.complete_quiz). This
+        holds for every unit served, including one whose questions were all
+        skipped: it is inferred from all-wrong observations
+        (e.g. [0,0,0,0,0,0]). Kept fully separate per unit via
         strategy.new_instance_for_unit(unit_code), so no unit's
         observations/state ever mix with another's.
 
@@ -405,20 +406,13 @@ class PracticeService:
             nothing to infer from, e.g. Manual with zero correct answers).
         """
         observations_by_unit: Dict[str, List[Tuple[str, bool]]] = {}
-        answered_units = set()
         answers_by_index = {a["question_index"]: a for a in answers}
         for idx, question in enumerate(questions):
             answer = answers_by_index.get(idx)
             unit_code = _truncate_unit_code(question["unit_code"])
-            if answer:
-                answered_units.add(unit_code)
             observations_by_unit.setdefault(unit_code, []).append(
                 (question["bloom_level"], bool(answer and answer["is_correct"]))
             )
-        observations_by_unit = {
-            unit_code: observations for unit_code, observations in observations_by_unit.items()
-            if unit_code in answered_units
-        }
 
         strategy = self.mastery_service.resolve_strategy(user_id)
         unit_mastery: Dict[str, Optional[str]] = {}
