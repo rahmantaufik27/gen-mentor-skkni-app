@@ -33,3 +33,7 @@ db.ini
 mail.ini
 neo4j.ini
 secret.key
+backend/kg_backups/
+backend/storage/quiz_results.json
+docs/
+vid/
